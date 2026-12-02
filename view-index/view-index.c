@@ -127,7 +127,7 @@ enum {
 	STMT_UPDATE_FIRST_DEPTH,
 
 	STMT_STATUS_COMMIT_COUNT,
-	STMT_STATUS_FILE_COUNT,
+	STMT_STATUS_CHANGE_COUNT,
 	STMT_STATUS_REF_COUNTS,
 
 	// keep COUNT the last
@@ -286,15 +286,12 @@ const char *texts[STMT_COUNT] = {
 		  FROM commits
 		 WHERE repository_id = ?1;
 	),
-	[STMT_STATUS_FILE_COUNT] = SQL(
-		SELECT COUNT(DISTINCT cg.path_id)
+	[STMT_STATUS_CHANGE_COUNT] = SQL(
+		SELECT COUNT(*)
 		  FROM changes AS cg
 		  JOIN commits AS c
 		    ON c.commit_id = cg.commit_id
-		  JOIN paths AS p
-		    ON p.path_id = cg.path_id
-		 WHERE c.repository_id = ?1
-		   AND p.name NOT LIKE '%/';
+		 WHERE c.repository_id = ?1;
 	),
 	[STMT_STATUS_REF_COUNTS] = SQL(
 		SELECT ref_type
@@ -1334,7 +1331,7 @@ run_status(const char *name)
 	const char *path = (const char *)sqlite3_column_text(stmt, 1);
 
 	int64_t commits = 0;
-	int64_t files = 0;
+	int64_t changes = 0;
 	int64_t branches = 0;
 	int64_t tags = 0;
 
@@ -1344,11 +1341,11 @@ run_status(const char *name)
 	if (db_step(stmt) == SQLITE_ROW)
 		commits = sqlite3_column_int64(stmt, 0);
 
-	stmt = stmts[STMT_STATUS_FILE_COUNT];
+	stmt = stmts[STMT_STATUS_CHANGE_COUNT];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, repository_id);
 	if (db_step(stmt) == SQLITE_ROW)
-		files = sqlite3_column_int64(stmt, 0);
+		changes = sqlite3_column_int64(stmt, 0);
 
 	stmt = stmts[STMT_STATUS_REF_COUNTS];
 	sqlite3_reset(stmt);
@@ -1371,7 +1368,7 @@ run_status(const char *name)
 	printf("repository: %s\n", name);
 	printf("path:       %s\n", path);
 	printf("commits:    %" PRId64 "\n", commits);
-	printf("files:      %" PRId64 "\n", files);
+	printf("changes:    %" PRId64 "\n", changes);
 	printf("references: %" PRId64 " ", branches + tags);
 	printf("(branches: %" PRId64 ", tags: %" PRId64 ")\n", branches, tags);
 }
