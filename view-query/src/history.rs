@@ -10,7 +10,7 @@ pub struct HistoryPage {
 }
 
 /// Walk the first-parent chain, newest first. `after` is exclusive.
-pub fn log(
+pub fn root_log(
     conn: &Connection,
     repo_id: i64,
     start_hash: &str,
@@ -70,55 +70,127 @@ pub fn log(
     Ok(page(hashes, limit))
 }
 
-/// Walk indexed changes on the first-parent chain. Paths are exact: `dir/` is a
-/// directory, `dir` is a file. Root history uses `log`, not an empty path.
-pub fn path_history(
+/// Select indexed changes to a repository-relative name (without a trailing slash).
+/// A change includes deletion: the entry need not exist at the resulting commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogPath<'a> {
+    /// Changes to either kind, including transitions, as in `git log -- name`.
+    ByName(&'a str),
+    /// Changes to the file entry only.
+    Blob(&'a str),
+    /// Changes to the directory or its contents only.
+    Tree(&'a str),
+}
+
+/// Walk the selected changes on the first-parent chain, newest first.
+/// `after` is exclusive and must belong to the selected history. Use
+/// [`root_log`] for an unfiltered history, not an empty path.
+pub fn path_log(
     conn: &Connection,
     repo_id: i64,
-    path: &str,
     start_hash: &str,
+    target: LogPath<'_>,
     after: Option<&str>,
     limit: usize,
 ) -> Result<HistoryPage> {
+    let (path, blob, tree) = match target {
+        LogPath::ByName(path) => (path, true, true),
+        LogPath::Blob(path) => (path, true, false),
+        LogPath::Tree(path) => (path, false, true),
+    };
+    if path.is_empty() || path.ends_with('/') {
+        return Err(QueryError::InvalidLogPath);
+    }
     let fetch_limit = fetch_limit(limit)?;
     if limit == 0 {
         return Ok(HistoryPage::default());
     }
     let (input_id, _) = commit_by_prefix(conn, repo_id, start_hash)?;
+    let mut path_ids = Vec::with_capacity(2);
+    if blob {
+        path_ids.extend(path_id(conn, path)?);
+    }
+    if tree {
+        path_ids.extend(path_id(conn, &format!("{path}/"))?);
+    }
+
+    let cursor = match after {
+        Some(cursor) => {
+            let cursor_id = checked_cursor(conn, repo_id, input_id, cursor)?;
+            let mut on_chain = false;
+            for &path_id in &path_ids {
+                on_chain |= change_last(conn, cursor_id, path_id)?.is_some();
+            }
+            if !on_chain {
+                return Err(QueryError::InvalidCursor);
+            }
+            Some(cursor_id)
+        }
+        None => None,
+    };
+
+    let mut commits = Vec::new();
+    for &path_id in &path_ids {
+        let start_id = match cursor {
+            // On this chain: continue from the recorded previous change.
+            Some(cursor_id) => match change_last(conn, cursor_id, path_id)? {
+                Some(last) => (last != cursor_id).then_some(last),
+                None => match first_parent(conn, cursor_id)? {
+                    Some(parent) => find_path_start(conn, repo_id, path_id, parent)?,
+                    None => None,
+                },
+            },
+            None => find_path_start(conn, repo_id, path_id, input_id)?,
+        };
+        if let Some(start_id) = start_id {
+            commits.extend(walk_path_chain(conn, start_id, path_id, fetch_limit)?);
+        }
+    }
+    // Every chain is newest first along one first-parent line, so depth orders
+    // them; a commit touching both the file and the directory appears twice.
+    if path_ids.len() > 1 {
+        commits.sort_by(|a, b| b.0.cmp(&a.0));
+        commits.dedup_by(|a, b| a.1 == b.1);
+    }
+    let hashes = commits.into_iter().map(|(_, hash)| hash).collect();
+    Ok(page(hashes, limit))
+}
+
+fn path_id(conn: &Connection, path: &str) -> Result<Option<i64>> {
     let mut stmt = conn.prepare_cached(
         "SELECT path_id
            FROM paths
           WHERE name = ?1;",
     )?;
-    let path_id: Option<i64> = stmt.query_row([path], |row| row.get(0)).optional()?;
-    let Some(path_id) = path_id else {
-        return if after.is_some() {
-            Err(QueryError::InvalidCursor)
-        } else {
-            Ok(HistoryPage::default())
-        };
-    };
-    let start_id = match after {
-        Some(cursor) => {
-            let cursor_id = checked_cursor(conn, repo_id, input_id, cursor)?;
-            let mut stmt = conn.prepare_cached(
-                "SELECT last_commit_id
-                   FROM changes
-                  WHERE commit_id = ?1
-                    AND path_id = ?2;",
-            )?;
-            let last: Option<i64> = stmt
-                .query_row(params![cursor_id, path_id], |row| row.get(0))
-                .optional()?
-                .ok_or(QueryError::InvalidCursor)?;
-            let last = last.ok_or(QueryError::IncompleteIndex("path chain not backfilled"))?;
-            (last != cursor_id).then_some(last)
-        }
-        None => find_path_start(conn, repo_id, path_id, input_id)?,
-    };
-    let Some(start_id) = start_id else {
-        return Ok(HistoryPage::default());
-    };
+    let id = stmt.query_row([path], |row| row.get(0)).optional()?;
+    Ok(id)
+}
+
+/// `None` when `commit_id` did not touch `path_id`.
+fn change_last(conn: &Connection, commit_id: i64, path_id: i64) -> Result<Option<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT last_commit_id
+           FROM changes
+          WHERE commit_id = ?1
+            AND path_id = ?2;",
+    )?;
+    let last: Option<Option<i64>> = stmt
+        .query_row(params![commit_id, path_id], |row| row.get(0))
+        .optional()?;
+    match last {
+        Some(Some(last)) => Ok(Some(last)),
+        Some(None) => Err(QueryError::IncompleteIndex("path chain not backfilled")),
+        None => Ok(None),
+    }
+}
+
+/// Up to `fetch_limit` `(first_depth, hash)` pairs starting at `start_id`.
+fn walk_path_chain(
+    conn: &Connection,
+    start_id: i64,
+    path_id: i64,
+    fetch_limit: i64,
+) -> Result<Vec<(i64, String)>> {
     let mut stmt = conn.prepare_cached(
         "WITH RECURSIVE history(commit_id, seq) AS (
              SELECT ?1
@@ -134,7 +206,8 @@ pub fn path_history(
               ORDER BY 2
               LIMIT ?3
           )
-          SELECT c.commit_hash
+          SELECT c.first_depth
+               , c.commit_hash
                , cg.last_commit_id
             FROM history AS h
             JOIN commits AS c
@@ -145,24 +218,25 @@ pub fn path_history(
            ORDER BY h.seq;",
     )?;
     let mut rows = stmt.query(params![start_id, path_id, fetch_limit])?;
-    let mut hashes = Vec::new();
+    let mut commits = Vec::new();
     while let Some(row) = rows.next()? {
-        let last: Option<i64> = row.get(1)?;
-        if last.is_none() {
+        let depth: Option<i64> = row.get(0)?;
+        let last: Option<i64> = row.get(2)?;
+        let (Some(depth), Some(_)) = (depth, last) else {
             return Err(QueryError::IncompleteIndex("path chain not backfilled"));
-        }
-        hashes.push(row.get(0)?);
+        };
+        commits.push((depth, row.get(1)?));
     }
-    Ok(page(hashes, limit))
+    Ok(commits)
 }
 
 pub fn latest_change(
     conn: &Connection,
     repo_id: i64,
     start_hash: &str,
-    path: &str,
+    target: LogPath<'_>,
 ) -> Result<Option<String>> {
-    Ok(path_history(conn, repo_id, path, start_hash, None, 1)?
+    Ok(path_log(conn, repo_id, start_hash, target, None, 1)?
         .hashes
         .into_iter()
         .next())

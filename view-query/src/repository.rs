@@ -59,14 +59,43 @@ pub fn get_repository(conn: &Connection, name: &str) -> Result<Option<Repository
     Ok(repository)
 }
 
+/// The repository's default branch. `view-index` records HEAD once at `-a`; if
+/// that branch has since been deleted, fall back like `view-index` does (`main`,
+/// `master`, `dev`), then to the newest branch, then to the newest tag.
+/// `ResolvedRev::input` is the full ref name that was chosen.
 pub fn head_rev(conn: &Connection, repo: &RepositoryRecord) -> Result<ResolvedRev> {
-    let head = repo.head.as_deref().ok_or(QueryError::HeadNotSet)?;
-    let full_name = if head.starts_with("refs/") {
-        head.to_owned()
-    } else {
-        format!("refs/heads/{head}")
-    };
-    resolve_ref(conn, repo.id, &full_name)
+    let head = repo.head.as_deref().map(|head| {
+        if head.starts_with("refs/") {
+            head.to_owned()
+        } else {
+            format!("refs/heads/{head}")
+        }
+    });
+    let fallbacks = ["refs/heads/main", "refs/heads/master", "refs/heads/dev"];
+    for full_name in head.iter().map(String::as_str).chain(fallbacks) {
+        match resolve_ref(conn, repo.id, full_name) {
+            Err(QueryError::RevNotFound) => {}
+            resolved => return resolved,
+        }
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT r.full_name
+              , c.commit_hash
+           FROM refs AS r
+           JOIN commits AS c
+             ON c.commit_id = r.commit_id
+            AND c.repository_id = r.repository_id
+          WHERE r.repository_id = ?1
+          ORDER BY r.ref_type
+                 , r.ref_time DESC
+                 , r.full_name
+          LIMIT 1;",
+    )?;
+    let (input, commit_hash) = stmt
+        .query_row([repo.id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?
+        .ok_or(QueryError::RevNotFound)?;
+    Ok(ResolvedRev { input, commit_hash })
 }
 
 pub fn list_refs(conn: &Connection, repo_id: i64, kind: RefKind) -> Result<Vec<RefRecord>> {
@@ -177,7 +206,10 @@ pub(crate) fn commit_by_prefix(
           LIMIT 2;",
     )?;
     // GLOB uses the BINARY hash index; Git stores hashes in lowercase.
-    let mut rows = stmt.query(params![repo_id, format!("{}*", prefix.to_ascii_lowercase())])?;
+    let mut rows = stmt.query(params![
+        repo_id,
+        format!("{}*", prefix.to_ascii_lowercase())
+    ])?;
     let row = rows.next()?.ok_or(QueryError::RevNotFound)?;
     let commit = (row.get(0)?, row.get(1)?);
     if rows.next()?.is_some() {
