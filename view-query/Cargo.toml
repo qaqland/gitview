@@ -7,4 +7,5 @@ publish = false
 [dependencies]
 getopts = "0.2"
 rusqlite = "0.33"
+sha2 = "0.10"
 thiserror = "2"

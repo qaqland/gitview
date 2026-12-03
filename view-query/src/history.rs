@@ -1,4 +1,5 @@
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 use crate::{Connection, QueryError, Result, repository::commit_by_prefix};
 
@@ -149,7 +150,7 @@ pub fn path_log(
     // Every chain is newest first along one first-parent line, so depth orders
     // them; a commit touching both the file and the directory appears twice.
     if path_ids.len() > 1 {
-        commits.sort_by(|a, b| b.0.cmp(&a.0));
+        commits.sort_by_key(|a| std::cmp::Reverse(a.0));
         commits.dedup_by(|a, b| a.1 == b.1);
     }
     let hashes = commits.into_iter().map(|(_, hash)| hash).collect();
@@ -160,9 +161,12 @@ fn path_id(conn: &Connection, path: &str) -> Result<Option<i64>> {
     let mut stmt = conn.prepare_cached(
         "SELECT path_id
            FROM paths
-          WHERE name = ?1;",
+          WHERE hash = ?1;",
     )?;
-    let id = stmt.query_row([path], |row| row.get(0)).optional()?;
+    let digest = Sha256::digest(path.as_bytes());
+    let id = stmt
+        .query_row([&digest[..16]], |row| row.get(0))
+        .optional()?;
     Ok(id)
 }
 
