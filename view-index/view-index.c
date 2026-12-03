@@ -12,6 +12,7 @@
 #include "config.h"
 #include "diff.h"
 #include "diffcore.h"
+#include "hash.h"
 #include "hex.h"
 #include "object.h"
 #include "path.h"
@@ -106,6 +107,10 @@ name_from_path(const char *path)
 
 #define SQL(...) #__VA_ARGS__
 
+// The first PATH_HASH_LEN bytes of SHA-256 of the path.
+// Must match CHECK (length(hash) = 16) in init.sql.
+#define PATH_HASH_LEN 16
+
 enum {
 	STMT_INSERT_REPOSITORY,
 	STMT_GET_REPOSITORY_BY_PATH,
@@ -194,11 +199,11 @@ const char *texts[STMT_COUNT] = {
 	[STMT_GET_PATH_ID] = SQL(
 		SELECT path_id
 		  FROM paths
-		 WHERE name = ?1
+		 WHERE hash = ?1
 		 LIMIT 1;
 	),
 	[STMT_INSERT_PATH] = SQL(
-		INSERT INTO paths(name)
+		INSERT INTO paths(hash)
 		VALUES
 		    (?1);
 	),
@@ -666,10 +671,17 @@ get_or_insert_path_id(const char *path)
 	if (path_id)
 		return path_id;
 
+	// Global path keys are independent of the repository's object format.
+	struct git_hash_ctx ctx;
+	unsigned char digest[GIT_SHA256_RAWSZ];
+	git_hash_init(&ctx, &hash_algos[GIT_HASH_SHA256]);
+	git_hash_update(&ctx, path, strlen(path));
+	git_hash_final(digest, &ctx);
+
 	// Cache miss: try the database first.
 	sqlite3_stmt *get_path = stmts[STMT_GET_PATH_ID];
 	sqlite3_reset(get_path);
-	sqlite3_bind_text(get_path, 1, path, -1, SQLITE_STATIC);
+	sqlite3_bind_blob(get_path, 1, digest, PATH_HASH_LEN, SQLITE_STATIC);
 	int rc = db_step(get_path);
 	if (rc == SQLITE_ROW) {
 		path_id = sqlite3_column_int64(get_path, 0);
@@ -680,7 +692,7 @@ get_or_insert_path_id(const char *path)
 	db_batch_begin();
 	sqlite3_stmt *insert_path = stmts[STMT_INSERT_PATH];
 	sqlite3_reset(insert_path);
-	sqlite3_bind_text(insert_path, 1, path, -1, SQLITE_STATIC);
+	sqlite3_bind_blob(insert_path, 1, digest, PATH_HASH_LEN, SQLITE_STATIC);
 	rc = sqlite3_step(insert_path);
 	if (rc != SQLITE_DONE)
 		err("failed to insert path %s: %s", path, sqlite3_errmsg(conn));

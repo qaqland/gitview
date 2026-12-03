@@ -75,10 +75,10 @@ CREATE INDEX IF NOT EXISTS idx_commit_hash_only
 
 CREATE TABLE IF NOT EXISTS paths
 (      path_id          INTEGER PRIMARY KEY AUTOINCREMENT
-     , name             TEXT    UNIQUE NOT NULL -- just like the hashmap
+     , hash             BLOB    UNIQUE NOT NULL CHECK (length(hash) = 16)
 ) STRICT;
 
--- File vs directory is encoded in paths.name:
+-- paths.hash is the first 16 bytes of SHA-256 of the path bytes:
 --   file paths never end with '/'
 --   directory paths always end with '/'
 --   root is not stored as a path record
