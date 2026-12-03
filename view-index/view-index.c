@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include "abspath.h"
 #include "commit.h"
 #include "config.h"
 #include "diff.h"
@@ -82,6 +83,7 @@ name_from_path(const char *path)
 {
 	struct strbuf buf = STRBUF_INIT;
 	const char *base, *slash;
+	char *name = NULL;
 
 	if (!path || !*path)
 		return NULL;
@@ -95,7 +97,11 @@ name_from_path(const char *path)
 	slash = strrchr(buf.buf, '/');
 	base = slash ? slash + 1 : buf.buf;
 
-	return xstrdup(base);
+	if (*base)
+		name = xstrdup(base);
+
+	strbuf_release(&buf);
+	return name;
 }
 
 #define SQL(...) #__VA_ARGS__
@@ -551,16 +557,20 @@ determine_repository_name(const char *path)
 	free(name);
 
 	name = name_from_path(path);
-	dbg("repository name from path: %s", name);
+	dbg("repository name from path: %s", name ? name : "(none)");
 	return name;
 }
 
 void
-run_add(const char *path)
+run_add(const char *arg)
 {
+	char *path = real_pathdup(arg, 0);
 	char *gitdir = NULL;
 	char *name = NULL;
 	char *head = NULL;
+
+	if (!path)
+		err("cannot resolve repository path: %s", arg);
 
 	// 1. check if path is a git repository
 	gitdir = gitdir_from_path(path);
@@ -607,6 +617,7 @@ out:
 	free(head);
 	free(name);
 	free(gitdir);
+	free(path);
 }
 
 static int64_t
