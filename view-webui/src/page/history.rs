@@ -123,18 +123,13 @@ pub async fn load<R: RepositoryPort, G: GitPort>(
         .await?;
     let history = match path.as_deref() {
         Some(path) => {
-            let indexed_path = if kind == Some(EntryKind::Tree) {
-                format!("{path}/")
-            } else {
-                path.to_string()
-            };
             repo_port
-                .path_history(repo.id, &indexed_path, &rev.commit_hash, after, limit)
+                .path_log(repo.id, path, &rev.commit_hash, after, limit)
                 .await?
         }
         None => {
             repo_port
-                .log(repo.id, &rev.commit_hash, after, limit)
+                .root_log(repo.id, &rev.commit_hash, after, limit)
                 .await?
         }
     };

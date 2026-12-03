@@ -81,6 +81,9 @@ source or a binary download regardless of the selected view.
 /:repo/-/log/:rev/*path?after=<commit-hash>
 ```
 
+With no path, the log shows the whole first-parent history. A path selects its
+name across file and directory changes, even if it no longer exists at `rev`.
+
 The cursor is excluded from the next page. Older commits uses the next cursor;
 Latest commits removes it without changing revision or path. There are no
 page-number paths. Content/History switching and ancestor breadcrumbs do not

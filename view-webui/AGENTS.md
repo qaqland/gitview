@@ -19,3 +19,5 @@ code and running the app, not by writing new test code.
 - Build links with the helpers in `src/url.rs` and `src/page.rs`; never
   hand-concatenate encoded URLs.
 - Keep changes minimal and consistent with the surrounding code.
+- SQLite queries live in `view-query`; `src/data/sqlite.rs` only pools
+  connections and maps errors.
