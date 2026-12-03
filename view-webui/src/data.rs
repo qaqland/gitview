@@ -7,14 +7,7 @@ pub mod sqlite;
 
 pub use git::GitRepository;
 pub use sqlite::SqliteRepository;
-
-#[derive(Clone, Debug)]
-pub struct RepositoryRecord {
-    pub id: i64,
-    pub name: String,
-    pub path: String,
-    pub head: Option<String>,
-}
+pub use view_query::{HistoryPage, RepositoryRecord};
 
 #[derive(Clone, Debug)]
 pub struct ResolvedRev {
@@ -38,7 +31,7 @@ pub trait RepositoryPort: Send + Sync + 'static {
     async fn ref_time(&self, repo_id: i64, rev: &str) -> Result<Option<i64>, DomainError>;
     async fn list_refs(&self, repo_id: i64, ref_type: i64) -> Result<Vec<RefRecord>, DomainError>;
 
-    async fn log(
+    async fn root_log(
         &self,
         repo_id: i64,
         start_commit_hash: &str,
@@ -46,7 +39,7 @@ pub trait RepositoryPort: Send + Sync + 'static {
         limit: usize,
     ) -> Result<HistoryPage, DomainError>;
 
-    async fn path_history(
+    async fn path_log(
         &self,
         repo_id: i64,
         path: &str,
@@ -54,13 +47,6 @@ pub trait RepositoryPort: Send + Sync + 'static {
         after: Option<&str>,
         limit: usize,
     ) -> Result<HistoryPage, DomainError>;
-
-    async fn latest_change(
-        &self,
-        repo_id: i64,
-        start_commit_hash: &str,
-        path: &str,
-    ) -> Result<Option<String>, DomainError>;
 }
 
 #[async_trait]
@@ -152,12 +138,6 @@ pub struct CommitInfo {
     pub time_label: String,
     pub authored_at: String,
     pub parent_hashes: Vec<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct HistoryPage {
-    pub hashes: Vec<String>,
-    pub next_after: Option<String>,
 }
 
 #[derive(Clone, Debug)]

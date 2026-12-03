@@ -65,6 +65,11 @@ busy timeout handling
 keeping blocking SQLite work off async request flow where appropriate
 ```
 
+All SQL lives in `view-query`; this crate only owns the pool and the async
+boundary. Add missing read queries there instead of writing new SQL here.
+`view-query::configure_connection` applies the read-only pragmas below to every
+pooled connection.
+
 The server should treat the database as read-only:
 
 ```sql
