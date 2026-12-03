@@ -329,7 +329,13 @@ pub fn commit_status(commit_hash: &str) -> HeaderStatus {
     }
 }
 
-pub fn path_row(repository: &RepositoryRecord, rev: &str, path: &str, is_file: bool, view: PathView) -> PathRow {
+pub fn path_row(
+    repository: &RepositoryRecord,
+    rev: &str,
+    path: &str,
+    is_file: bool,
+    view: PathView,
+) -> PathRow {
     let repo = &repository.name;
     let mut crumbs = if path.is_empty() {
         Vec::new()
@@ -379,9 +385,12 @@ pub fn path_row(repository: &RepositoryRecord, rev: &str, path: &str, is_file: b
             if !crate::data::git::is_preview_path(path) {
                 actions.push(action("Diff", path_route(repo, "diff", rev, path)));
             }
-            actions.push(action("Blob", query(&path_route(repo, "blob", rev, path), &[("view", "code")])));
+            actions.push(action(
+                "Blob",
+                query(&path_route(repo, "blob", rev, path), &[("view", "code")]),
+            ));
             actions
-        },
+        }
         PathView::Log => {
             let tree_path = if is_file {
                 parent_path(path)

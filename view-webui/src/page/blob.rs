@@ -8,8 +8,8 @@ use axum::{
 use serde::Deserialize;
 
 use super::{
-    ActionLink, PathView, RepoHeader, header_status, path_route, path_row, repo_context_at_rev_for_repo,
-    require_repo, split_tail,
+    ActionLink, PathView, RepoHeader, header_status, path_route, path_row,
+    repo_context_at_rev_for_repo, require_repo, split_tail,
 };
 use crate::data::git::{can_preview, is_markdown, is_preview_path, render_preview};
 use crate::data::{BlobView, EntryKind, GitPort, RepositoryPort, RepositoryRecord, ResolvedRev};
@@ -106,14 +106,18 @@ pub async fn handler(
             tokio::task::spawn_blocking(crate::debug_timing::bind_context(move || {
                 render_preview(&bytes, &repo, &rev, &path)
             }))
-                .await
-                .map_err(AppError::internal)?
+            .await
+            .map_err(AppError::internal)?
         } else {
             None
         };
         // Keep source anchors in preview responses: URL fragments are not sent to the server.
         let lines = render_lines(&page, state.config.highlight_size_limit).await;
-        let current_action = if preview_html.is_some() { "Preview" } else { "Blob" };
+        let current_action = if preview_html.is_some() {
+            "Preview"
+        } else {
+            "Blob"
+        };
         let content = render_body(&page, lines, previewable, preview_html)?;
         let raw_href = path_route(&page.repo.name, "raw", &page.rev_name, &page.path);
         let mut header = RepoHeader::new(&page.repo.name);

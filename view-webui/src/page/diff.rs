@@ -5,8 +5,8 @@ use axum::{
 };
 
 use super::{
-    ActionLink, PathView, RepoHeader, header_status, path_route, path_row, repo_context_at_rev_for_repo, require_repo,
-    split_tail,
+    ActionLink, PathView, RepoHeader, header_status, path_route, path_row,
+    repo_context_at_rev_for_repo, require_repo, split_tail,
 };
 use crate::data::{
     EntryKind, GitPort, PathDiffView, RepositoryPort, RepositoryRecord, ResolvedRev,

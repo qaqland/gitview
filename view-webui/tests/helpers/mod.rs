@@ -83,6 +83,5 @@ pub fn git_port() -> GitRepository {
 }
 
 fn index_bin() -> String {
-    std::env::var("VIEW_INDEX_BIN")
-        .unwrap_or_else(|_| "../view-index/build/view-index".to_string())
+    std::env::var("VIEW_INDEX_BIN").unwrap_or_else(|_| "../view-index/build/view-index".to_string())
 }

@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use git2::{Delta, DiffFormat, ObjectType, Oid, Patch, Repository};
 
 use crate::data::{
-    BlobView, ChangedFile, CommitDiffView, CommitInfo, EntryKind, GitPort, PathDiffView, ReadmeView,
-    ResolvedRev, TreeEntryView, short_hash,
+    BlobView, ChangedFile, CommitDiffView, CommitInfo, EntryKind, GitPort, PathDiffView,
+    ReadmeView, ResolvedRev, TreeEntryView, short_hash,
 };
 use crate::error::DomainError;
 use crate::format::utc_time_without_zone;
@@ -563,5 +563,4 @@ mod tests {
         assert!(!html.contains("javascript:"));
         assert!(!html.contains("<script>"));
     }
-
 }
