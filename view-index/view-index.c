@@ -836,33 +836,61 @@ walk_commit_history(int64_t repository_id, struct commit *commit,
 	db_batch_flush();
 }
 
+struct ref_entry {
+	char *name;
+	struct object_id oid;
+};
+
+struct ref_snapshot {
+	struct ref_entry *items;
+	size_t nr;
+	size_t alloc;
+};
+
 static int
-walk_ref_commits(const struct reference *ref, void *cb_data)
+collect_ref(const struct reference *ref, void *cb_data)
 {
-	struct sync_progress *progress = cb_data;
+	struct ref_snapshot *snapshot = cb_data;
 
-	// Resolve ref to a commit; skip anything that is not a commit.
-	struct commit *commit =
-	    lookup_commit_reference_gently(the_repository, ref->oid, 1);
-	if (!commit)
-		return 0;
-
-	walk_commit_history(progress->repository_id, commit, progress);
+	ALLOC_GROW(snapshot->items, snapshot->nr + 1, snapshot->alloc);
+	snapshot->items[snapshot->nr].name = xstrdup(ref->name);
+	oidcpy(&snapshot->items[snapshot->nr].oid, ref->oid);
+	snapshot->nr++;
 	return 0;
 }
 
-static int
-insert_ref(const struct reference *ref, void *cb_data)
+static void
+ref_snapshot_clear(struct ref_snapshot *snapshot)
 {
-	struct sync_progress *progress = cb_data;
+	for (size_t i = 0; i < snapshot->nr; i++)
+		free(snapshot->items[i].name);
+	free(snapshot->items);
+	memset(snapshot, 0, sizeof(*snapshot));
+}
+
+static void
+walk_ref_commits(const struct ref_entry *ref, struct sync_progress *progress)
+{
+	// Resolve ref to a commit; skip anything that is not a commit.
+	struct commit *commit =
+	    lookup_commit_reference_gently(the_repository, &ref->oid, 1);
+	if (!commit)
+		return;
+
+	walk_commit_history(progress->repository_id, commit, progress);
+}
+
+static void
+insert_ref(const struct ref_entry *ref, struct sync_progress *progress)
+{
 	int64_t repository_id = progress->repository_id;
 
 	display_progress(progress->display, ++progress->refs_scanned);
 
 	struct commit *commit =
-	    lookup_commit_reference_gently(the_repository, ref->oid, 1);
+	    lookup_commit_reference_gently(the_repository, &ref->oid, 1);
 	if (!commit)
-		return 0;
+		return;
 
 	int64_t commit_id =
 	    get_commit_id(repository_id, oid_to_hex(&commit->object.oid));
@@ -879,7 +907,7 @@ insert_ref(const struct reference *ref, void *cb_data)
 		show_name = ref->name + strlen("refs/tags/");
 		ref_type = 1;
 	} else {
-		return 0; // skip refs/notes, refs/remotes, etc.
+		return; // skip refs/notes, refs/remotes, etc.
 	}
 
 	// ref_time is the commit timestamp in Unix seconds.
@@ -898,8 +926,6 @@ insert_ref(const struct reference *ref, void *cb_data)
 		err("failed to insert ref %s: %s", ref->name,
 		    sqlite3_errmsg(conn));
 	db_batch_check();
-
-	return 0;
 }
 
 struct idmap {
@@ -1294,6 +1320,10 @@ run_sync(const char *name)
 
 	dbg("syncing repository %" PRId64 ": %s", repository_id, gitdir);
 
+	struct ref_snapshot snapshot = {0};
+	refs_for_each_ref(get_main_ref_store(the_repository), collect_ref,
+			  &snapshot);
+
 	// Mark all existing refs for this repository as dirty
 	stmt = stmts[STMT_UPDATE_REFS_DIRTY];
 	sqlite3_reset(stmt);
@@ -1308,15 +1338,15 @@ run_sync(const char *name)
 	    .display = progress_start("indexing new commits", 0),
 	};
 	display_progress(progress.display, 0);
-	refs_for_each_ref(get_main_ref_store(the_repository), walk_ref_commits,
-			  &progress);
+	for (size_t i = 0; i < snapshot.nr; i++)
+		walk_ref_commits(&snapshot.items[i], &progress);
 	stop_progress_msg(&progress.display, "done");
 
 	// Upsert all current refs; this also clears is_dirty for each live ref
-	progress.display = progress_start("scanning references", 0);
+	progress.display = progress_start("scanning references", snapshot.nr);
 	display_progress(progress.display, 0);
-	refs_for_each_ref(get_main_ref_store(the_repository), insert_ref,
-			  &progress);
+	for (size_t i = 0; i < snapshot.nr; i++)
+		insert_ref(&snapshot.items[i], &progress);
 
 	// Delete refs that are no longer present
 	stmt = stmts[STMT_DELETE_DIRTY_REFS];
@@ -1328,6 +1358,7 @@ run_sync(const char *name)
 	db_batch_flush();
 	stop_progress_msg(&progress.display, "done");
 
+	ref_snapshot_clear(&snapshot);
 	strmap_clear(&path_map, 0);
 	free(gitdir);
 	repo_clear(the_repository);
