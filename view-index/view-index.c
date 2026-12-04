@@ -370,9 +370,8 @@ db_close(void)
 
 	// Copy the WAL back and truncate it. Readers that are still active
 	// make this return SQLITE_BUSY; the next sync tries again.
-	int rc = sqlite3_wal_checkpoint_v2(conn, NULL,
-					   SQLITE_CHECKPOINT_TRUNCATE, NULL,
-					   NULL);
+	int rc = sqlite3_wal_checkpoint_v2(
+	    conn, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
 	if (rc != SQLITE_OK)
 		dbg("wal checkpoint skipped: %s", sqlite3_errmsg(conn));
 
@@ -799,7 +798,6 @@ struct sync_progress {
 	int64_t repository_id;
 	struct progress *display;
 	uint64_t commit_count;
-	uint64_t refs_scanned;
 };
 
 static void
@@ -836,9 +834,16 @@ walk_commit_history(int64_t repository_id, struct commit *commit,
 	db_batch_flush();
 }
 
+enum ref_type {
+	REF_BRANCH = 0,
+	REF_TAG = 1,
+};
+
 struct ref_entry {
 	char *name;
-	struct object_id oid;
+	struct object_id oid; // the commit, with tags peeled
+	timestamp_t date;     // commit timestamp in Unix seconds
+	enum ref_type type;
 };
 
 struct ref_snapshot {
@@ -852,10 +857,26 @@ collect_ref(const struct reference *ref, void *cb_data)
 {
 	struct ref_snapshot *snapshot = cb_data;
 
+	enum ref_type type;
+	if (starts_with(ref->name, "refs/heads/"))
+		type = REF_BRANCH;
+	else if (starts_with(ref->name, "refs/tags/"))
+		type = REF_TAG;
+	else
+		return 0;
+
+	// Skip anything that does not resolve to a commit.
+	struct commit *commit =
+	    lookup_commit_reference_gently(the_repository, ref->oid, 1);
+	if (!commit)
+		return 0;
+
 	ALLOC_GROW(snapshot->items, snapshot->nr + 1, snapshot->alloc);
-	snapshot->items[snapshot->nr].name = xstrdup(ref->name);
-	oidcpy(&snapshot->items[snapshot->nr].oid, ref->oid);
-	snapshot->nr++;
+	struct ref_entry *entry = &snapshot->items[snapshot->nr++];
+	oidcpy(&entry->oid, &commit->object.oid);
+	entry->name = xstrdup(ref->name);
+	entry->date = commit->date;
+	entry->type = type;
 	return 0;
 }
 
@@ -869,63 +890,54 @@ ref_snapshot_clear(struct ref_snapshot *snapshot)
 }
 
 static void
-walk_ref_commits(const struct ref_entry *ref, struct sync_progress *progress)
+upsert_ref(int64_t repository_id, const struct ref_entry *ref)
 {
-	// Resolve ref to a commit; skip anything that is not a commit.
-	struct commit *commit =
-	    lookup_commit_reference_gently(the_repository, &ref->oid, 1);
-	if (!commit)
-		return;
-
-	walk_commit_history(progress->repository_id, commit, progress);
-}
-
-static void
-insert_ref(const struct ref_entry *ref, struct sync_progress *progress)
-{
-	int64_t repository_id = progress->repository_id;
-
-	display_progress(progress->display, ++progress->refs_scanned);
-
-	struct commit *commit =
-	    lookup_commit_reference_gently(the_repository, &ref->oid, 1);
-	if (!commit)
-		return;
-
-	int64_t commit_id =
-	    get_commit_id(repository_id, oid_to_hex(&commit->object.oid));
+	const char *hash = oid_to_hex(&ref->oid);
+	int64_t commit_id = get_commit_id(repository_id, hash);
 	if (!commit_id)
-		err("ref %s points to unknown commit %s", ref->name,
-		    oid_to_hex(&commit->object.oid));
+		err("ref %s points to unknown commit %s", ref->name, hash);
 
-	const char *show_name = ref->name;
-	int ref_type = 0;
-	if (starts_with(ref->name, "refs/heads/")) {
-		show_name = ref->name + strlen("refs/heads/");
-		ref_type = 0;
-	} else if (starts_with(ref->name, "refs/tags/")) {
-		show_name = ref->name + strlen("refs/tags/");
-		ref_type = 1;
-	} else {
-		return; // skip refs/notes, refs/remotes, etc.
-	}
+	// show_name drops the refs/heads/ or refs/tags/ prefix.
+	const char *show_name = strchr(ref->name + strlen("refs/"), '/') + 1;
 
-	// ref_time is the commit timestamp in Unix seconds.
-	db_batch_begin();
 	sqlite3_stmt *stmt = stmts[STMT_UPSERT_REF];
 	sqlite3_reset(stmt);
 	sqlite3_bind_text(stmt, 1, ref->name, -1, SQLITE_STATIC);
 	sqlite3_bind_text(stmt, 2, show_name, -1, SQLITE_STATIC);
 	sqlite3_bind_int64(stmt, 3, commit_id);
-	sqlite3_bind_int64(stmt, 4, commit->date);
-	sqlite3_bind_int64(stmt, 5, ref_type);
+	sqlite3_bind_int64(stmt, 4, ref->date);
+	sqlite3_bind_int64(stmt, 5, ref->type);
 	sqlite3_bind_int64(stmt, 6, repository_id);
 
 	int rc = sqlite3_step(stmt);
 	if (rc != SQLITE_DONE)
 		err("failed to insert ref %s: %s", ref->name,
 		    sqlite3_errmsg(conn));
-	db_batch_check();
+}
+
+static void
+publish_refs(int64_t repository_id, const struct ref_snapshot *snapshot)
+{
+	db_batch_flush();
+	db_exec("BEGIN IMMEDIATE");
+
+	sqlite3_stmt *stmt = stmts[STMT_UPDATE_REFS_DIRTY];
+	sqlite3_reset(stmt);
+	sqlite3_bind_int64(stmt, 1, repository_id);
+	if (sqlite3_step(stmt) != SQLITE_DONE)
+		err("failed to mark refs dirty: %s", sqlite3_errmsg(conn));
+
+	// Upsert clears is_dirty for each live ref.
+	for (size_t i = 0; i < snapshot->nr; i++)
+		upsert_ref(repository_id, &snapshot->items[i]);
+
+	stmt = stmts[STMT_DELETE_DIRTY_REFS];
+	sqlite3_reset(stmt);
+	sqlite3_bind_int64(stmt, 1, repository_id);
+	if (sqlite3_step(stmt) != SQLITE_DONE)
+		err("failed to delete dirty refs: %s", sqlite3_errmsg(conn));
+
+	db_exec("COMMIT");
 }
 
 struct idmap {
@@ -1324,53 +1336,32 @@ run_sync(const char *name)
 	refs_for_each_ref(get_main_ref_store(the_repository), collect_ref,
 			  &snapshot);
 
-	// Mark all existing refs for this repository as dirty
-	stmt = stmts[STMT_UPDATE_REFS_DIRTY];
-	sqlite3_reset(stmt);
-	sqlite3_bind_int64(stmt, 1, repository_id);
-	rc = sqlite3_step(stmt);
-	if (rc != SQLITE_DONE)
-		err("failed to mark refs dirty: %s", sqlite3_errmsg(conn));
-
 	// Walk each ref's history, inserting commits and changes as we go
 	struct sync_progress progress = {
 	    .repository_id = repository_id,
 	    .display = progress_start("indexing new commits", 0),
 	};
 	display_progress(progress.display, 0);
-	for (size_t i = 0; i < snapshot.nr; i++)
-		walk_ref_commits(&snapshot.items[i], &progress);
+	for (size_t i = 0; i < snapshot.nr; i++) {
+		struct commit *commit =
+		    lookup_commit(the_repository, &snapshot.items[i].oid);
+		walk_commit_history(repository_id, commit, &progress);
+	}
 	stop_progress_msg(&progress.display, "done");
 
-	// Upsert all current refs; this also clears is_dirty for each live ref
-	progress.display = progress_start("scanning references", snapshot.nr);
-	display_progress(progress.display, 0);
-	for (size_t i = 0; i < snapshot.nr; i++)
-		insert_ref(&snapshot.items[i], &progress);
-
-	// Delete refs that are no longer present
-	stmt = stmts[STMT_DELETE_DIRTY_REFS];
-	sqlite3_reset(stmt);
-	sqlite3_bind_int64(stmt, 1, repository_id);
-	rc = sqlite3_step(stmt);
-	if (rc != SQLITE_DONE)
-		err("failed to delete dirty refs: %s", sqlite3_errmsg(conn));
-	db_batch_flush();
-	stop_progress_msg(&progress.display, "done");
-
-	ref_snapshot_clear(&snapshot);
 	strmap_clear(&path_map, 0);
 	free(gitdir);
 	repo_clear(the_repository);
 
 	uint64_t paths_backfilled = backfill_repository(repository_id);
+	publish_refs(repository_id, &snapshot);
 
 	fprintf(stderr,
-		"%s: %" PRIu64 " new commits, %" PRIu64 " refs scanned, "
+		"%s: %" PRIu64 " new commits, %zu refs scanned, "
 		"%" PRIu64 " paths backfilled - %.2fs\n",
-		name, progress.commit_count, progress.refs_scanned,
-		paths_backfilled,
+		name, progress.commit_count, snapshot.nr, paths_backfilled,
 		(double)(getnanotime() - started_at) / 1000000000.0);
+	ref_snapshot_clear(&snapshot);
 }
 
 void
