@@ -172,6 +172,7 @@ const char *texts[STMT_COUNT] = {
 		SELECT repository_id
 		     , repository_path
 		     , published_commit_id
+		     , synced_at
 		  FROM repositories
 		 WHERE repository_name = ?1
 		 LIMIT 1;
@@ -189,6 +190,7 @@ const char *texts[STMT_COUNT] = {
 	[STMT_UPDATE_PUBLISHED] = SQL(
 		UPDATE repositories
 		   SET published_commit_id = ?2
+		     , synced_at = ?3
 		 WHERE repository_id = ?1;
 	),
 	// Why a + before repository_id?
@@ -990,7 +992,7 @@ upsert_ref(int64_t repository_id, const struct ref_entry *ref)
 
 static void
 publish_refs(int64_t repository_id, const struct ref_snapshot *snapshot,
-	     int64_t published_commit_id)
+	     int64_t published_commit_id, time_t synced_at)
 {
 	db_batch_flush();
 	db_exec("BEGIN IMMEDIATE");
@@ -1015,6 +1017,7 @@ publish_refs(int64_t repository_id, const struct ref_snapshot *snapshot,
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, repository_id);
 	sqlite3_bind_int64(stmt, 2, published_commit_id);
+	sqlite3_bind_int64(stmt, 3, synced_at);
 	if (sqlite3_step(stmt) != SQLITE_DONE)
 		err("failed to update published commit: %s",
 		    sqlite3_errmsg(conn));
@@ -1444,6 +1447,7 @@ run_sync(const char *name)
 
 	dbg("syncing repository %" PRId64 ": %s", repository_id, gitdir);
 
+	time_t synced_at = time(NULL);
 	struct ref_snapshot snapshot = {0};
 	refs_for_each_ref(get_main_ref_store(the_repository), collect_ref,
 			  &snapshot);
@@ -1470,7 +1474,7 @@ run_sync(const char *name)
 		paths_backfilled = backfill_repository(repository_id);
 		published_commit_id = progress.last_commit_id;
 	}
-	publish_refs(repository_id, &snapshot, published_commit_id);
+	publish_refs(repository_id, &snapshot, published_commit_id, synced_at);
 
 	fprintf(stderr,
 		"%s: %" PRIu64 " new commits, %zu refs scanned, "
@@ -1493,6 +1497,13 @@ run_status(const char *name)
 
 	int64_t repository_id = sqlite3_column_int64(stmt, 0);
 	char *path = xstrdup((const char *)sqlite3_column_text(stmt, 1));
+	char synced[64] = "never";
+	if (sqlite3_column_type(stmt, 3) != SQLITE_NULL) {
+		time_t t = sqlite3_column_int64(stmt, 3);
+		struct tm tm;
+		strftime(synced, sizeof(synced), "%Y-%m-%d %H:%M:%S %z",
+			 localtime_r(&t, &tm));
+	}
 	sqlite3_reset(stmt);
 
 	int64_t commits = 0;
@@ -1534,6 +1545,7 @@ run_status(const char *name)
 
 	printf("repository: %s\n", name);
 	printf("path:       %s\n", path);
+	printf("synced:     %s\n", synced);
 	printf("commits:    %" PRId64 "\n", commits);
 	printf("changes:    %" PRId64 "\n", changes);
 	printf("references: %" PRId64 " ", branches + tags);
