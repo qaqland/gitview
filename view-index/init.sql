@@ -2,8 +2,9 @@
 -- Regenerating the database won't cause any data loss.
 
 -- https://sqlite.org/pragma.html
-PRAGMA journal_mode = OFF;
-PRAGMA synchronous  = OFF;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous  = NORMAL;
+PRAGMA journal_size_limit = 67108864; -- 64 MiB kept after a WAL reset
 PRAGMA cache_size   = -131072; -- 128 MiB, matches the ~1.4M row changes table
 PRAGMA temp_store   = MEMORY;  -- COUNT(DISTINCT)/DISTINCT in the backfill queries
 

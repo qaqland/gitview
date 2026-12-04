@@ -131,7 +131,6 @@ enum {
 	STMT_DELETE_DIRTY_REFS,
 
 	STMT_BACKFILL_LIST_PATHS,
-	STMT_BACKFILL_COUNT_PATHS,
 	STMT_BACKFILL_PATH_COMMITS,
 	STMT_BACKFILL_UPDATE_CHANGE,
 	STMT_BACKFILL_LOAD_COMMITS,
@@ -253,14 +252,6 @@ const char *texts[STMT_COUNT] = {
 		 WHERE c.repository_id = ?1
 		   AND cg.last_commit_id IS NULL;
 	),
-	[STMT_BACKFILL_COUNT_PATHS] = SQL(
-		SELECT COUNT(DISTINCT cg.path_id)
-		  FROM changes AS cg
-		  JOIN commits AS c
-		    ON c.commit_id = cg.commit_id
-		 WHERE c.repository_id = ?1
-		   AND cg.last_commit_id IS NULL;
-	),
 	[STMT_BACKFILL_PATH_COMMITS] = SQL(
 		SELECT cg.commit_id
 		     , cg.last_commit_id IS NULL AS need_update
@@ -376,6 +367,14 @@ db_close(void)
 	for (int i = 0; i < STMT_COUNT; i++) {
 		sqlite3_finalize(stmts[i]);
 	}
+
+	// Copy the WAL back and truncate it. Readers that are still active
+	// make this return SQLITE_BUSY; the next sync tries again.
+	int rc = sqlite3_wal_checkpoint_v2(conn, NULL,
+					   SQLITE_CHECKPOINT_TRUNCATE, NULL,
+					   NULL);
+	if (rc != SQLITE_OK)
+		dbg("wal checkpoint skipped: %s", sqlite3_errmsg(conn));
 
 	sqlite3_close(conn);
 	conn = NULL;
@@ -604,6 +603,7 @@ run_add(const char *arg)
 		    (const char *)sqlite3_column_text(stmt, 1);
 		printf("repository '%s' already exists at: %s\n", name,
 		       existing_path);
+		sqlite3_reset(stmt);
 		goto out;
 	}
 
@@ -637,6 +637,7 @@ get_commit_id(int64_t repository_id, const char *hash)
 	int rc = db_step(stmt);
 	if (rc == SQLITE_ROW)
 		commit_id = sqlite3_column_int64(stmt, 0);
+	sqlite3_reset(stmt);
 	return commit_id;
 }
 
@@ -683,10 +684,11 @@ get_or_insert_path_id(const char *path)
 	sqlite3_reset(get_path);
 	sqlite3_bind_blob(get_path, 1, digest, PATH_HASH_LEN, SQLITE_STATIC);
 	int rc = db_step(get_path);
-	if (rc == SQLITE_ROW) {
+	if (rc == SQLITE_ROW)
 		path_id = sqlite3_column_int64(get_path, 0);
+	sqlite3_reset(get_path);
+	if (path_id)
 		goto cache;
-	}
 
 	// Not in DB either: insert a new path.
 	db_batch_begin();
@@ -1215,13 +1217,18 @@ backfill_repository(int64_t repository_id)
 	stop_progress_msg(&depths, "done");
 
 	// List paths with at least one unfilled change in this repository.
-	sqlite3_stmt *count_paths = stmts[STMT_BACKFILL_COUNT_PATHS];
-	sqlite3_reset(count_paths);
-	sqlite3_bind_int64(count_paths, 1, repository_id);
-	uint64_t path_total = 0;
-	if (db_step(count_paths) == SQLITE_ROW)
-		path_total = sqlite3_column_int64(count_paths, 0);
+	// Read them all first: an open cursor would pin the WAL (db_step).
+	int64_t *path_ids = NULL;
+	size_t path_total = 0, path_ids_alloc = 0;
+	sqlite3_stmt *list_paths = stmts[STMT_BACKFILL_LIST_PATHS];
+	sqlite3_reset(list_paths);
+	sqlite3_bind_int64(list_paths, 1, repository_id);
+	while (db_step(list_paths) == SQLITE_ROW) {
+		ALLOC_GROW(path_ids, path_total + 1, path_ids_alloc);
+		path_ids[path_total++] = sqlite3_column_int64(list_paths, 0);
+	}
 	if (!path_total) {
+		free(path_ids);
 		backfill_index_free(idx);
 		return 0;
 	}
@@ -1229,11 +1236,6 @@ backfill_repository(int64_t repository_id)
 	struct progress *paths =
 	    progress_start("backfilling paths", path_total);
 	display_progress(paths, 0);
-
-	uint64_t path_count = 0;
-	sqlite3_stmt *list_paths = stmts[STMT_BACKFILL_LIST_PATHS];
-	sqlite3_reset(list_paths);
-	sqlite3_bind_int64(list_paths, 1, repository_id);
 
 	size_t bitmap_size = (idx->num_commits + 7) / 8;
 	struct backfill_buf buf = {
@@ -1244,20 +1246,20 @@ backfill_repository(int64_t repository_id)
 	};
 	CALLOC_ARRAY(buf.bitmap, bitmap_size);
 
-	while (db_step(list_paths) == SQLITE_ROW) {
-		int64_t path_id = sqlite3_column_int64(list_paths, 0);
-		backfill_one_path(path_id, repository_id, idx, &buf);
-		display_progress(paths, ++path_count);
+	for (size_t i = 0; i < path_total; i++) {
+		backfill_one_path(path_ids[i], repository_id, idx, &buf);
+		display_progress(paths, i + 1);
 	}
 	db_batch_flush();
 	stop_progress_msg(&paths, "done");
 
+	free(path_ids);
 	free(buf.pending);
 	free(buf.bitmap);
 	backfill_index_free(idx);
 
 	dbg("backfill done for repository %" PRId64, repository_id);
-	return path_count;
+	return path_total;
 }
 
 void
@@ -1274,6 +1276,7 @@ run_sync(const char *name)
 
 	int64_t repository_id = sqlite3_column_int64(stmt, 0);
 	char *gitdir = xstrdup((const char *)sqlite3_column_text(stmt, 1));
+	sqlite3_reset(stmt);
 
 	if (repo_init(the_repository, gitdir, NULL) < 0)
 		err("cannot initialize repository: %s", gitdir);
@@ -1351,7 +1354,8 @@ run_status(const char *name)
 		err("repository not found: %s", name);
 
 	int64_t repository_id = sqlite3_column_int64(stmt, 0);
-	const char *path = (const char *)sqlite3_column_text(stmt, 1);
+	char *path = xstrdup((const char *)sqlite3_column_text(stmt, 1));
+	sqlite3_reset(stmt);
 
 	int64_t commits = 0;
 	int64_t changes = 0;
@@ -1363,12 +1367,14 @@ run_status(const char *name)
 	sqlite3_bind_int64(stmt, 1, repository_id);
 	if (db_step(stmt) == SQLITE_ROW)
 		commits = sqlite3_column_int64(stmt, 0);
+	sqlite3_reset(stmt);
 
 	stmt = stmts[STMT_STATUS_CHANGE_COUNT];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, repository_id);
 	if (db_step(stmt) == SQLITE_ROW)
 		changes = sqlite3_column_int64(stmt, 0);
+	sqlite3_reset(stmt);
 
 	stmt = stmts[STMT_STATUS_REF_COUNTS];
 	sqlite3_reset(stmt);
@@ -1394,6 +1400,7 @@ run_status(const char *name)
 	printf("changes:    %" PRId64 "\n", changes);
 	printf("references: %" PRId64 " ", branches + tags);
 	printf("(branches: %" PRId64 ", tags: %" PRId64 ")\n", branches, tags);
+	free(path);
 }
 
 int
