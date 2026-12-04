@@ -1,5 +1,6 @@
 .cache
 build
+build-test
 builddir
 core
 git

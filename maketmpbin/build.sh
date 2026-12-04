@@ -20,14 +20,20 @@ bins() {
 	header libgit
 	make --no-print-directory -C "$INDEX" libgit
 
-	if [ ! -f "$INDEX/build/build.ninja" ]; then
-		header 'meson setup'
-		meson setup "$INDEX/build" "$INDEX"
-	fi
+	header 'meson setup'
+	meson setup --reconfigure "$INDEX/build" "$INDEX"
 
 	header bin/view-index
 	ninja -C "$INDEX/build" view-index
 	ln -sfn ../../view-index/build/view-index bin/view-index
+
+	# Same source with test hooks, for the sync tests only.
+	header 'meson setup (test hooks)'
+	meson setup --reconfigure -Dtest_hooks=true "$INDEX/build-test" "$INDEX"
+
+	header bin/view-index-test
+	ninja -C "$INDEX/build-test" view-index
+	ln -sfn ../../view-index/build-test/view-index bin/view-index-test
 
 	header bin/view-query
 	cargo build --release --locked --manifest-path ../view-query/Cargo.toml

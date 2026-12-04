@@ -357,6 +357,27 @@ db_step(sqlite3_stmt *stmt)
 	return rc;
 }
 
+#ifdef VIEW_INDEX_TEST
+// VIEW_INDEX_TEST_ABORT=N kills the process right after the Nth commit.
+static int
+test_wal_hook(void *arg, sqlite3 *db, const char *name, int frames)
+{
+	static unsigned long commits, abort_after;
+	if (commits == 0) {
+		const char *at = getenv("VIEW_INDEX_TEST_ABORT");
+		abort_after = at ? strtoul(at, NULL, 10) : 0;
+	}
+	if (++commits == abort_after)
+		raise(SIGKILL); // SKILL!
+
+	// Keeps the default autocheckpoint this hook replaces.
+	(void)arg;
+	if (frames >= 1000)
+		sqlite3_wal_checkpoint(db, name);
+	return SQLITE_OK;
+}
+#endif
+
 static sqlite3 *
 db_open(const char *path)
 {
@@ -370,6 +391,10 @@ db_open(const char *path)
 		err("cannot open database '%s': %s", path, sqlite3_errmsg(db));
 
 	dbg("database opened, initializing schema");
+
+#ifdef VIEW_INDEX_TEST
+	sqlite3_wal_hook(db, test_wal_hook, NULL);
+#endif
 
 	const char schema[] = {
 #embed "init.sql"
@@ -435,7 +460,9 @@ db_exec(const char *sql)
 		    errmsg ? errmsg : sqlite3_errmsg(conn));
 }
 
+#ifndef DB_BATCH_SIZE
 #define DB_BATCH_SIZE 1024
+#endif
 
 static size_t db_batch_count = 0;
 
