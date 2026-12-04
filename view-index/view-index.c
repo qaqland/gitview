@@ -1465,9 +1465,11 @@ run_sync(const char *name)
 	free(gitdir);
 	repo_clear(the_repository);
 
-	uint64_t paths_backfilled = backfill_repository(repository_id);
-	if (progress.last_commit_id)
+	uint64_t paths_backfilled = 0;
+	if (progress.last_commit_id) {
+		paths_backfilled = backfill_repository(repository_id);
 		published_commit_id = progress.last_commit_id;
+	}
 	publish_refs(repository_id, &snapshot, published_commit_id);
 
 	fprintf(stderr,
