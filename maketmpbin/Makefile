@@ -21,4 +21,4 @@ check: fixtures.db
 	VIEW_DATABASE="$(CURDIR)/fixtures.db" bats ../view-utils/tests
 
 clean:
-	rm -rf bin repos fixtures.db
+	rm -rf bin repos fixtures.db fixtures.db-wal fixtures.db-shm fixtures.db.lock

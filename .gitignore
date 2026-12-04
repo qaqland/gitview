@@ -7,6 +7,7 @@ __pycache__/
 *.db-shm
 *.db-wal
 *.db.tmp
+*.db.lock
 
 # Rust build output
 target/

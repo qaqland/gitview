@@ -51,7 +51,7 @@ fixture() {
 
 # genrepo never overwrites, so start from scratch.
 repo() {
-	rm -rf repos fixtures.db
+	rm -rf repos fixtures.db fixtures.db-wal fixtures.db-shm
 	mkdir -p repos
 
 	fixture linear --commits 100

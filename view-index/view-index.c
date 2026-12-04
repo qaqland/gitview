@@ -5,6 +5,7 @@
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #include "abspath.h"
@@ -460,6 +461,43 @@ db_batch_flush(void)
 		db_exec("COMMIT");
 		db_batch_count = 0;
 	}
+}
+
+// Writers serialize for the whole run: a concurrent sync would discard
+// unpublished rows. The kernel drops the lock when the process exits.
+static int lock_fd = -1;
+
+static void
+lock_database(const char *database)
+{
+	struct strbuf path = STRBUF_INIT;
+	strbuf_addf(&path, "%s.lock", database);
+
+	lock_fd = open(path.buf, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+	if (lock_fd < 0)
+		err("cannot open lock file '%s': %s", path.buf,
+		    strerror(errno));
+
+	if (flock(lock_fd, LOCK_EX | LOCK_NB) < 0) {
+		if (errno != EWOULDBLOCK)
+			err("cannot lock '%s': %s", path.buf, strerror(errno));
+		fprintf(stderr, "waiting for another view-index (%s)\n",
+			path.buf);
+		if (flock(lock_fd, LOCK_EX) < 0)
+			err("cannot lock '%s': %s", path.buf, strerror(errno));
+	}
+
+	dbg("locked %s", path.buf);
+	strbuf_release(&path);
+}
+
+static void
+unlock_database(void)
+{
+	if (lock_fd < 0)
+		return;
+	close(lock_fd);
+	lock_fd = -1;
 }
 
 static void
@@ -1573,6 +1611,8 @@ main(int argc, char *const argv[])
 		err("mode not implemented yet");
 
 	show_progress = isatty(STDERR_FILENO) && !debug;
+	if (mode == MODE_ADD || mode == MODE_SYNC)
+		lock_database(database);
 	conn = db_open(database);
 
 	switch (mode) {
@@ -1594,5 +1634,6 @@ main(int argc, char *const argv[])
 	}
 
 	db_close();
+	unlock_database();
 	return 0;
 }
