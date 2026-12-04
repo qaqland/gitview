@@ -1,0 +1,17 @@
+# Python bytecode
+__pycache__/
+
+# Local SQLite indexes and WAL side files
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.db.tmp
+
+# Rust build output
+target/
+
+# Vim swap files
+*.swp
+*.swo
+*.swx
