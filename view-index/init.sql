@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS repositories
      , repository_name  TEXT    UNIQUE NOT NULL -- display on website
      , repository_path  TEXT    UNIQUE NOT NULL -- alias GIT_DIR
      , repository_head  TEXT                    -- default branch
+     , published_commit_id INTEGER              -- NULL: never published
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS ancestors

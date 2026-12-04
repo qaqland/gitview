@@ -117,6 +117,11 @@ enum {
 	STMT_GET_REPOSITORY_BY_NAME,
 	STMT_DELETE_REPOSITORY,
 	STMT_LIST_REPOSITORIES,
+	STMT_UPDATE_PUBLISHED,
+
+	STMT_DISCARD_ANCESTORS,
+	STMT_DISCARD_CHANGES,
+	STMT_DISCARD_COMMITS,
 
 	STMT_GET_COMMIT_ID,
 	STMT_INSERT_COMMIT,
@@ -165,6 +170,7 @@ const char *texts[STMT_COUNT] = {
 	[STMT_GET_REPOSITORY_BY_NAME] = SQL(
 		SELECT repository_id
 		     , repository_path
+		     , published_commit_id
 		  FROM repositories
 		 WHERE repository_name = ?1
 		 LIMIT 1;
@@ -178,6 +184,35 @@ const char *texts[STMT_COUNT] = {
 		     , repository_path
 		  FROM repositories
 		 ORDER BY repository_name;
+	),
+	[STMT_UPDATE_PUBLISHED] = SQL(
+		UPDATE repositories
+		   SET published_commit_id = ?2
+		 WHERE repository_id = ?1;
+	),
+	// Why a + before repository_id?
+	[STMT_DISCARD_ANCESTORS] = SQL(
+		DELETE FROM ancestors
+		 WHERE commit_id IN (
+		       SELECT commit_id
+		         FROM commits
+		        WHERE commit_id > ?2
+		          AND +repository_id = ?1
+		       );
+	),
+	[STMT_DISCARD_CHANGES] = SQL(
+		DELETE FROM changes
+		 WHERE commit_id IN (
+		       SELECT commit_id
+		         FROM commits
+		        WHERE commit_id > ?2
+		          AND +repository_id = ?1
+		       );
+	),
+	[STMT_DISCARD_COMMITS] = SQL(
+		DELETE FROM commits
+		 WHERE commit_id > ?2
+		   AND +repository_id = ?1;
 	),
 	[STMT_GET_COMMIT_ID] = SQL(
 		SELECT commit_id
@@ -646,7 +681,7 @@ commit_exists(int64_t repository_id, const char *hash)
 	return get_commit_id(repository_id, hash) != 0;
 }
 
-static void
+static int64_t
 insert_commit(int64_t repository_id, const char *hash, const char *parent_hash)
 {
 	db_batch_begin();
@@ -660,7 +695,9 @@ insert_commit(int64_t repository_id, const char *hash, const char *parent_hash)
 	if (rc != SQLITE_DONE)
 		err("failed to insert commit %s: %s", hash,
 		    sqlite3_errmsg(conn));
+	int64_t commit_id = sqlite3_last_insert_rowid(conn);
 	db_batch_check();
+	return commit_id;
 }
 
 static int64_t
@@ -723,7 +760,7 @@ insert_change_row(int64_t commit_id, int64_t path_id, const char *path)
 }
 
 static void
-insert_changes_for_commit(int64_t repository_id, struct commit *commit)
+insert_changes_for_commit(int64_t commit_id, struct commit *commit)
 {
 	struct diff_options opt;
 
@@ -747,11 +784,6 @@ insert_changes_for_commit(int64_t repository_id, struct commit *commit)
 	struct strset dir_set;
 	strset_init(&dir_set);
 	struct strbuf dir = STRBUF_INIT;
-
-	int64_t commit_id =
-	    get_commit_id(repository_id, oid_to_hex(&commit->object.oid));
-	if (!commit_id)
-		goto cleanup;
 
 	for (int i = 0; i < diff_queued_diff.nr; i++) {
 		struct diff_filepair *p = diff_queued_diff.queue[i];
@@ -798,6 +830,7 @@ struct sync_progress {
 	int64_t repository_id;
 	struct progress *display;
 	uint64_t commit_count;
+	int64_t last_commit_id; // the largest: commit_id only grows
 };
 
 static void
@@ -823,8 +856,10 @@ walk_commit_history(int64_t repository_id, struct commit *commit,
 		if (c->parents)
 			parent_hash = oid_to_hex(&c->parents->item->object.oid);
 
-		insert_commit(repository_id, hash, parent_hash);
-		insert_changes_for_commit(repository_id, c);
+		int64_t commit_id =
+		    insert_commit(repository_id, hash, parent_hash);
+		insert_changes_for_commit(commit_id, c);
+		progress->last_commit_id = commit_id;
 		display_progress(progress->display, ++progress->commit_count);
 
 		// Walk up through *all* parents.
@@ -916,7 +951,8 @@ upsert_ref(int64_t repository_id, const struct ref_entry *ref)
 }
 
 static void
-publish_refs(int64_t repository_id, const struct ref_snapshot *snapshot)
+publish_refs(int64_t repository_id, const struct ref_snapshot *snapshot,
+	     int64_t published_commit_id)
 {
 	db_batch_flush();
 	db_exec("BEGIN IMMEDIATE");
@@ -937,7 +973,42 @@ publish_refs(int64_t repository_id, const struct ref_snapshot *snapshot)
 	if (sqlite3_step(stmt) != SQLITE_DONE)
 		err("failed to delete dirty refs: %s", sqlite3_errmsg(conn));
 
+	stmt = stmts[STMT_UPDATE_PUBLISHED];
+	sqlite3_reset(stmt);
+	sqlite3_bind_int64(stmt, 1, repository_id);
+	sqlite3_bind_int64(stmt, 2, published_commit_id);
+	if (sqlite3_step(stmt) != SQLITE_DONE)
+		err("failed to update published commit: %s",
+		    sqlite3_errmsg(conn));
+
 	db_exec("COMMIT");
+}
+
+static void
+discard_unpublished(int64_t repository_id, int64_t published_commit_id)
+{
+	static const int discard[] = {
+	    STMT_DISCARD_ANCESTORS,
+	    STMT_DISCARD_CHANGES,
+	    STMT_DISCARD_COMMITS, // last: the others select from it
+	};
+
+	int discarded = 0;
+
+	db_exec("BEGIN IMMEDIATE");
+	for (size_t i = 0; i < ARRAY_SIZE(discard); i++) {
+		sqlite3_stmt *stmt = stmts[discard[i]];
+		sqlite3_reset(stmt);
+		sqlite3_bind_int64(stmt, 1, repository_id);
+		sqlite3_bind_int64(stmt, 2, published_commit_id);
+		if (sqlite3_step(stmt) != SQLITE_DONE)
+			err("failed to discard unpublished rows: %s",
+			    sqlite3_errmsg(conn));
+		discarded += sqlite3_changes(conn);
+	}
+	db_exec("COMMIT");
+
+	dbg("discarded %d unpublished rows", discarded);
 }
 
 struct idmap {
@@ -1314,7 +1385,10 @@ run_sync(const char *name)
 
 	int64_t repository_id = sqlite3_column_int64(stmt, 0);
 	char *gitdir = xstrdup((const char *)sqlite3_column_text(stmt, 1));
+	int64_t published_commit_id = sqlite3_column_int64(stmt, 2); // NULL: 0
 	sqlite3_reset(stmt);
+
+	discard_unpublished(repository_id, published_commit_id);
 
 	if (repo_init(the_repository, gitdir, NULL) < 0)
 		err("cannot initialize repository: %s", gitdir);
@@ -1354,7 +1428,9 @@ run_sync(const char *name)
 	repo_clear(the_repository);
 
 	uint64_t paths_backfilled = backfill_repository(repository_id);
-	publish_refs(repository_id, &snapshot);
+	if (progress.last_commit_id)
+		published_commit_id = progress.last_commit_id;
+	publish_refs(repository_id, &snapshot, published_commit_id);
 
 	fprintf(stderr,
 		"%s: %" PRIu64 " new commits, %zu refs scanned, "
