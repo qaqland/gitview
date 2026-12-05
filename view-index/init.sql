@@ -93,14 +93,18 @@ CREATE TABLE IF NOT EXISTS changes
 (      commit_id        INTEGER NOT NULL
      , path_id          INTEGER NOT NULL
      , last_commit_id   INTEGER
+     , first_depth      INTEGER -- copied from commits by the backfill
+     , repository_id    INTEGER NOT NULL
      , PRIMARY KEY (commit_id, path_id)
      , FOREIGN KEY (last_commit_id) REFERENCES commits(commit_id)
 ) WITHOUT ROWID, STRICT;
 
-CREATE INDEX IF NOT EXISTS idx_changes_path_last
+CREATE INDEX IF NOT EXISTS idx_changes_path_depth
     ON changes (
        path_id
-     , last_commit_id
+     , repository_id
+     , first_depth DESC
+     , commit_id
        );
 
 CREATE TABLE IF NOT EXISTS refs

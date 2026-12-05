@@ -248,9 +248,10 @@ const char *texts[STMT_COUNT] = {
 		INSERT INTO changes
 		(      commit_id
 		     , path_id
+		     , repository_id
 		)
 		VALUES
-		    (?1, ?2);
+		    (?1, ?2, ?3);
 	),
 	[STMT_UPSERT_REF] = SQL(
 		INSERT INTO refs
@@ -282,6 +283,8 @@ const char *texts[STMT_COUNT] = {
 		 WHERE repository_id = ?1
 		   AND is_dirty IS NOT NULL;
 	),
+	// There is no path_id to seek on here, so drive from commits.
+	// Filtering changes.repository_id alone scans the whole path index.
 	[STMT_BACKFILL_LIST_PATHS] = SQL(
 		SELECT DISTINCT cg.path_id
 		  FROM changes AS cg
@@ -294,14 +297,13 @@ const char *texts[STMT_COUNT] = {
 		SELECT cg.commit_id
 		     , cg.last_commit_id IS NULL AS need_update
 		  FROM changes AS cg
-		  JOIN commits AS c
-		    ON c.commit_id = cg.commit_id
 		 WHERE cg.path_id = ?1
-		   AND c.repository_id = ?2;
+		   AND cg.repository_id = ?2;
 	),
 	[STMT_BACKFILL_UPDATE_CHANGE] = SQL(
 		UPDATE changes
 		   SET last_commit_id = ?1
+		     , first_depth    = ?4
 		 WHERE commit_id = ?2
 		   AND path_id = ?3;
 	),
@@ -810,7 +812,8 @@ cache:
 }
 
 static void
-insert_change_row(int64_t commit_id, int64_t path_id, const char *path)
+insert_change_row(int64_t commit_id, int64_t path_id,
+		  int64_t repository_id, const char *path)
 {
 	db_batch_begin();
 	sqlite3_stmt *stmt = stmts[STMT_INSERT_CHANGE];
@@ -818,6 +821,7 @@ insert_change_row(int64_t commit_id, int64_t path_id, const char *path)
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, commit_id);
 	sqlite3_bind_int64(stmt, 2, path_id);
+	sqlite3_bind_int64(stmt, 3, repository_id);
 
 	int rc = sqlite3_step(stmt);
 	if (rc != SQLITE_DONE)
@@ -827,7 +831,8 @@ insert_change_row(int64_t commit_id, int64_t path_id, const char *path)
 }
 
 static void
-insert_changes_for_commit(int64_t commit_id, struct commit *commit)
+insert_changes_for_commit(int64_t commit_id, int64_t repository_id,
+			  struct commit *commit)
 {
 	struct diff_options opt;
 
@@ -860,7 +865,7 @@ insert_changes_for_commit(int64_t commit_id, struct commit *commit)
 		if (!path_id)
 			goto cleanup;
 
-		insert_change_row(commit_id, path_id, path);
+		insert_change_row(commit_id, path_id, repository_id, path);
 
 		const char *slash = strchr(path, '/');
 		while (slash) {
@@ -883,7 +888,8 @@ insert_changes_for_commit(int64_t commit_id, struct commit *commit)
 			if (!dir_id)
 				goto cleanup;
 
-			insert_change_row(commit_id, dir_id, dir.buf);
+			insert_change_row(commit_id, dir_id, repository_id,
+					  dir.buf);
 		}
 	}
 
@@ -925,7 +931,7 @@ walk_commit_history(int64_t repository_id, struct commit *commit,
 
 		int64_t commit_id =
 		    insert_commit(repository_id, hash, parent_hash);
-		insert_changes_for_commit(commit_id, c);
+		insert_changes_for_commit(commit_id, repository_id, c);
 		progress->last_commit_id = commit_id;
 		display_progress(progress->display, ++progress->commit_count);
 
@@ -1307,8 +1313,8 @@ struct backfill_buf {
 };
 
 static void
-update_last_commit_id(int64_t path_id, int64_t commit_id,
-		      int64_t last_commit_id)
+update_change(int64_t path_id, int64_t commit_id, int64_t last_commit_id,
+	      uint32_t first_depth)
 {
 	db_batch_begin();
 	sqlite3_stmt *stmt = stmts[STMT_BACKFILL_UPDATE_CHANGE];
@@ -1316,11 +1322,11 @@ update_last_commit_id(int64_t path_id, int64_t commit_id,
 	sqlite3_bind_int64(stmt, 1, last_commit_id);
 	sqlite3_bind_int64(stmt, 2, commit_id);
 	sqlite3_bind_int64(stmt, 3, path_id);
+	sqlite3_bind_int64(stmt, 4, first_depth);
 
 	int rc = sqlite3_step(stmt);
 	if (rc != SQLITE_DONE)
-		err("failed to update last_commit_id: %s",
-		    sqlite3_errmsg(conn));
+		err("failed to backfill change: %s", sqlite3_errmsg(conn));
 	db_batch_check();
 }
 
@@ -1371,8 +1377,8 @@ backfill_one_path(int64_t path_id, int64_t repository_id,
 			ancestor = idx->parent_local[ancestor];
 		}
 
-		update_last_commit_id(path_id, idx->commit_ids[curr],
-				      idx->commit_ids[last]);
+		update_change(path_id, idx->commit_ids[curr],
+			      idx->commit_ids[last], idx->first_depth[curr]);
 	}
 }
 
