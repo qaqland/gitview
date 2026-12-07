@@ -684,11 +684,15 @@ run_list(void)
 	// generally speaking, it would only be used once.
 	sqlite3_reset(stmt);
 
+	bool tty = isatty(STDOUT_FILENO);
 	while (db_step(stmt) == SQLITE_ROW) {
 		const char *name = (const char *)sqlite3_column_text(stmt, 0);
 		const char *path = (const char *)sqlite3_column_text(stmt, 1);
 
-		printf("%-32.32s %s\n", name, path);
+		if (tty)
+			printf("%-32s %s\n", name, path);
+		else
+			printf("%s\t%s\n", name, path);
 	}
 }
 
