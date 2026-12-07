@@ -359,18 +359,59 @@ db_step(sqlite3_stmt *stmt)
 	return rc;
 }
 
+// Test-only hooks, compiled in with meson -Dtest_hooks=true.
+enum test_phase {
+	TEST_NONE,
+	TEST_WALK,     // walk committed, backfill not started
+	TEST_BACKFILL, // depths committed, path links pending
+	TEST_PUBLISH,  // refs and watermark written, before COMMIT
+	TEST_ADD,      // repository registered
+	TEST_PHASE_COUNT
+};
+
 #ifdef VIEW_INDEX_TEST
-// VIEW_INDEX_TEST_ABORT=N kills the process right after the Nth commit.
+static const char *const test_phase_names[TEST_PHASE_COUNT] = {
+    [TEST_WALK] = "walk",
+    [TEST_BACKFILL] = "backfill",
+    [TEST_PUBLISH] = "publish",
+    [TEST_ADD] = "add",
+};
+
+static struct {
+	enum test_phase crash_phase;
+	enum test_phase pause_phase;
+	char *pause_file;  // DB.paused
+	long crash_commit; // 0: off
+	size_t batch;
+	long commits;
+	bool paused;
+} test;
+
+static enum test_phase
+test_parse_phase(const char *s)
+{
+	for (enum test_phase p = TEST_NONE + 1; p < TEST_PHASE_COUNT; p++)
+		if (!strcmp(s, test_phase_names[p]))
+			return p;
+	return TEST_NONE;
+}
+
+static long
+test_parse_number(const char *s)
+{
+	char *end;
+	if (!isdigit((unsigned char)*s))
+		return -1;
+	errno = 0;
+	long n = strtol(s, &end, 10);
+	return *end || errno ? -1 : n;
+}
+
 static int
 test_wal_hook(void *arg, sqlite3 *db, const char *name, int frames)
 {
-	static unsigned long commits, abort_after;
-	if (commits == 0) {
-		const char *at = getenv("VIEW_INDEX_TEST_ABORT");
-		abort_after = at ? strtoul(at, NULL, 10) : 0;
-	}
-	if (++commits == abort_after)
-		raise(SIGKILL); // SKILL!
+	if (++test.commits == test.crash_commit)
+		raise(SIGKILL);
 
 	// Keeps the default autocheckpoint this hook replaces.
 	(void)arg;
@@ -378,6 +419,80 @@ test_wal_hook(void *arg, sqlite3 *db, const char *name, int frames)
 		sqlite3_wal_checkpoint(db, name);
 	return SQLITE_OK;
 }
+
+static void
+test_init(sqlite3 *db, const char *path)
+{
+	const char *batch = getenv("VIEW_INDEX_TEST_BATCH");
+	const char *crash = getenv("VIEW_INDEX_TEST_CRASH");
+	const char *pause = getenv("VIEW_INDEX_TEST_PAUSE");
+
+	long n = batch ? test_parse_number(batch) : 8;
+	if (n < 1 || n > 1024)
+		err("invalid VIEW_INDEX_TEST_BATCH: '%s'", batch);
+	test.batch = n;
+
+	// A phase name or a WAL commit number (0: off).
+	if (crash) {
+		test.crash_phase = test_parse_phase(crash);
+		test.crash_commit = test_parse_number(crash);
+		if (!test.crash_phase && test.crash_commit < 0)
+			err("invalid VIEW_INDEX_TEST_CRASH: '%s'", crash);
+	}
+
+	if (pause) {
+		test.pause_phase = test_parse_phase(pause);
+		if (!test.pause_phase)
+			err("invalid VIEW_INDEX_TEST_PAUSE: '%s'", pause);
+		test.pause_file = xstrfmt("%s.paused", path);
+	}
+
+	sqlite3_wal_hook(db, test_wal_hook, NULL);
+}
+
+static void
+test_pause(void)
+{
+	// O_EXCL: never reuse a stale DB.paused from a killed run.
+	int fd = open(test.pause_file, O_CREAT | O_EXCL | O_WRONLY, 0600);
+	if (fd < 0)
+		err("cannot create %s", test.pause_file);
+	close(fd);
+	for (int i = 0; access(test.pause_file, F_OK) == 0; i++) {
+		if (i >= 3000)
+			err("timed out waiting for %s to be removed",
+			    test.pause_file);
+		usleep(10000);
+	}
+}
+
+static void
+test_phase(enum test_phase phase)
+{
+	if (phase == test.crash_phase)
+		raise(SIGKILL);
+	if (phase == test.pause_phase && !test.paused) {
+		test.paused = true;
+		test_pause();
+	}
+}
+
+static void
+test_finish(void)
+{
+	if (test.crash_phase)
+		err("test phase '%s' was never reached (VIEW_INDEX_TEST_CRASH)",
+		    test_phase_names[test.crash_phase]);
+	if (test.pause_phase && !test.paused)
+		err("test phase '%s' was never reached (VIEW_INDEX_TEST_PAUSE)",
+		    test_phase_names[test.pause_phase]);
+}
+
+#define DB_BATCH_SIZE test.batch
+#else
+#define test_init(db, path) ((void)(db), (void)(path))
+#define test_phase(phase) ((void)(phase))
+#define test_finish() ((void)0)
 #endif
 
 static sqlite3 *
@@ -394,9 +509,7 @@ db_open(const char *path)
 
 	dbg("database opened, initializing schema");
 
-#ifdef VIEW_INDEX_TEST
-	sqlite3_wal_hook(db, test_wal_hook, NULL);
-#endif
+	test_init(db, path);
 
 	const char schema[] = {
 #embed "init.sql"
@@ -720,6 +833,7 @@ run_add(const char *arg)
 	rc = sqlite3_step(stmt);
 	if (rc != SQLITE_DONE)
 		err("failed to add repository: %s", sqlite3_errmsg(conn));
+	test_phase(TEST_ADD);
 
 out:
 	free(head);
@@ -812,8 +926,8 @@ cache:
 }
 
 static void
-insert_change_row(int64_t commit_id, int64_t path_id,
-		  int64_t repository_id, const char *path)
+insert_change_row(int64_t commit_id, int64_t path_id, int64_t repository_id,
+		  const char *path)
 {
 	db_batch_begin();
 	sqlite3_stmt *stmt = stmts[STMT_INSERT_CHANGE];
@@ -1054,6 +1168,7 @@ publish_refs(int64_t repository_id, const struct ref_snapshot *snapshot,
 	if (sqlite3_step(stmt) != SQLITE_DONE)
 		err("failed to update published commit: %s",
 		    sqlite3_errmsg(conn));
+	test_phase(TEST_PUBLISH);
 
 	db_exec("COMMIT");
 }
@@ -1398,6 +1513,7 @@ backfill_repository(int64_t repository_id)
 
 	backfill_first_depths(idx, depths);
 	stop_progress_msg(&depths, "done");
+	test_phase(TEST_BACKFILL);
 
 	// List paths with at least one unfilled change in this repository.
 	// Read them all first: an open cursor would pin the WAL (db_step).
@@ -1504,6 +1620,7 @@ run_sync(const char *name)
 
 	uint64_t paths_backfilled = 0;
 	if (progress.last_commit_id) {
+		test_phase(TEST_WALK);
 		paths_backfilled = backfill_repository(repository_id);
 		published_commit_id = progress.last_commit_id;
 	}
@@ -1679,6 +1796,7 @@ main(int argc, char *const argv[])
 		err("mode not implemented yet");
 		break;
 	}
+	test_finish();
 
 	db_close();
 	unlock_database();

@@ -2,5 +2,5 @@ option(
     'test_hooks',
     type: 'boolean',
     value: false,
-    description: 'Crash on demand for tests (VIEW_INDEX_TEST_ABORT); never in production',
+    description: 'Crash/pause hooks for tests (VIEW_INDEX_TEST_*); never in production',
 )

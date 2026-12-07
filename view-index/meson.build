@@ -47,7 +47,6 @@ deps = [dependency('sqlite3'), dependency('zlib'), libgit]
 if get_option('test_hooks')
     add_project_arguments(
         '-DVIEW_INDEX_TEST',
-        '-DDB_BATCH_SIZE=8',
         language: 'c',
     )
 endif
