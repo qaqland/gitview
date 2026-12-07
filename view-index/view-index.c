@@ -712,58 +712,22 @@ value_from_config(const char *key)
 	return value;
 }
 
-static bool
-branch_exists(struct ref_store *refs, const char *name)
-{
-	struct strbuf full = STRBUF_INIT;
-	bool exists;
-
-	if (starts_with(name, "refs/heads/"))
-		strbuf_addstr(&full, name);
-	else
-		strbuf_addf(&full, "refs/heads/%s", name);
-	exists = refs_ref_exists(refs, full.buf);
-	strbuf_release(&full);
-	return exists;
-}
-
 static char *
 determine_repository_head(void)
 {
 	char *head = NULL;
+	const char *branch = NULL;
 	struct strbuf head_ref = STRBUF_INIT;
 	struct ref_store *refs = get_main_ref_store(the_repository);
-	const char *fallbacks[] = {
-	    "main",
-	    "master",
-	    "dev",
-	    NULL,
-	};
-
-	head = value_from_config("view.head");
-	if (head && *head && branch_exists(refs, head)) {
-		dbg("repository head from config: %s", head);
-		goto out;
-	}
-	free(head);
-	head = NULL;
 
 	if (!refs_read_symbolic_ref(refs, "HEAD", &head_ref) &&
-	    branch_exists(refs, head_ref.buf)) {
-		head = xstrdup(head_ref.buf + strlen("refs/heads/"));
+	    skip_prefix(head_ref.buf, "refs/heads/", &branch))
+		head = xstrdup(branch);
+	if (head)
 		dbg("repository head from HEAD: %s", head);
-		goto out;
-	}
+	else
+		dbg("no repository head: HEAD is not on a branch");
 
-	for (size_t i = 0; fallbacks[i]; i++) {
-		if (branch_exists(refs, fallbacks[i])) {
-			head = xstrdup(fallbacks[i]);
-			dbg("repository head from fallback: %s", head);
-			goto out;
-		}
-	}
-
-out:
 	strbuf_release(&head_ref);
 	return head;
 }
@@ -773,7 +737,7 @@ determine_repository_name(const char *path)
 {
 	char *name = NULL;
 
-	name = value_from_config("view.name");
+	name = value_from_config("repo.name");
 	if (name && *name) {
 		dbg("repository name from config: %s", name);
 		return name;
@@ -806,8 +770,6 @@ run_add(const char *arg)
 		err("cannot initialize repository: %s", path);
 
 	head = determine_repository_head();
-	if (!head)
-		err("cannot determine repository head for: %s", path);
 
 	name = determine_repository_name(path);
 	if (!name)
