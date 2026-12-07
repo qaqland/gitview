@@ -1,23 +1,17 @@
 # view-webui
 
-A read-only web interface for browsing Git repositories indexed by [view-index](../view-index).
-
-## Setup
-
-Create a SQLite database with `view-index` named `view.db`.
+A read-only web interface for Git repositories indexed by [view-index](../view-index).
 
 ## Run
 
+From `view-webui/`, point the server at an existing index and open <http://127.0.0.1:3000>:
+
 ```sh
-cargo run -- --database test.db
+cargo run -- -t /path/to/view.db
 ```
 
-Open http://127.0.0.1:3000 in a browser. All options are CLI flags; see `--help`.
+No configuration file is required. To customize the site, copy [gitview.example.toml](gitview.example.toml) to `./gitview.toml`, or select a file with `-c FILE` or `VIEW_CONFIG` (`-c` wins). On Unix, send SIGHUP after creating or editing the file; a failed reload leaves the active settings unchanged.
 
-## Styles and templates
+## Tests
 
-`static/view.css` is a plain hand-written stylesheet, embedded into the
-binary at build time. Pass `--css static/view.css` to serve the file from
-disk instead, re-read on every request — style changes then need only a
-browser refresh. Templates are compiled into the binary, so template or
-Rust changes need a `cargo run` restart.
+Run `cargo test --locked` from `view-webui/`. If the shared fixtures are missing, prepare them once with `make -C ../maketmpbin repo`.

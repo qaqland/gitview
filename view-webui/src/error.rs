@@ -36,6 +36,8 @@ pub struct AppError {
     pub rev: Option<String>,
     pub path: Option<String>,
     pub back_href: String,
+    /// Registered, but the first sync has not published yet.
+    pub indexing: bool,
 }
 
 impl AppError {
@@ -50,6 +52,7 @@ impl AppError {
             rev: None,
             path: None,
             back_href: String::new(),
+            indexing: false,
         }
     }
 
@@ -62,6 +65,14 @@ impl AppError {
         error
     }
 
+    /// Temporary, so neither a 404 nor a cacheable 200.
+    pub fn indexing(repo: crate::data::RepositoryRecord) -> Self {
+        let mut error = Self::not_found("repository is being indexed", Some(repo));
+        error.status = StatusCode::SERVICE_UNAVAILABLE;
+        error.indexing = true;
+        error
+    }
+
     pub fn internal(message: impl std::fmt::Display) -> Self {
         tracing::error!(error = %message, "internal request error");
         Self {
@@ -71,6 +82,7 @@ impl AppError {
             rev: None,
             path: None,
             back_href: String::new(),
+            indexing: false,
         }
     }
 
@@ -95,6 +107,7 @@ impl AppError {
             rev: None,
             path: None,
             back_href: String::new(),
+            indexing: false,
         }
     }
 

@@ -1,87 +1,55 @@
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
+use app::{
+    config::AppConfig,
+    data::{GitRepository, SqliteRepository},
+    web::AppState,
+};
+use axum::{
+    Router,
+    body::{Body, Bytes, to_bytes},
+    http::{HeaderMap, Request, StatusCode},
+};
+use tower::ServiceExt;
 
-use app::data::{GitRepository, SqliteRepository};
+pub const FIXTURE_DB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../maketmpbin/fixtures.db");
 
-static HISTORY_REPO: OnceLock<PathBuf> = OnceLock::new();
-
-pub fn history_repo() -> &'static Path {
-    HISTORY_REPO.get_or_init(|| {
-        let script = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../view-utils/history/make-repo.sh"
-        );
-        let out = Command::new("sh")
-            .env("TOTAL", "20")
-            .arg(script)
-            .output()
-            .expect("run make-repo.sh");
-        assert!(
-            out.status.success(),
-            "make-repo.sh failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../view-utils/history/test-repo"
-        ))
-    })
+pub fn state(db: &str, config: AppConfig) -> AppState {
+    let repo = SqliteRepository::new(db)
+        .expect("open fixture database (prepare it with `make -C maketmpbin repo`)");
+    AppState::new(repo, GitRepository::new(), config)
 }
 
-static DB_PATH: OnceLock<String> = OnceLock::new();
-
-pub fn db_path() -> &'static str {
-    DB_PATH.get_or_init(|| {
-        let repo = history_repo();
-        let bin = index_bin();
-        let db = repo.parent().unwrap().join("test.db");
-        let db_str = db.to_str().unwrap();
-
-        let out = Command::new(&bin)
-            .args(["-t", db_str, "-l"])
-            .output()
-            .expect("view-index -l");
-        assert!(
-            out.status.success(),
-            "view-index -l failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-
-        let out = Command::new(&bin)
-            .args(["-t", db_str, "-a"])
-            .arg(repo)
-            .output()
-            .expect("view-index -a");
-        assert!(
-            out.status.success(),
-            "view-index -a failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-
-        let out = Command::new(&bin)
-            .args(["-t", db_str, "test-repo"])
-            .output()
-            .expect("view-index sync");
-        assert!(
-            out.status.success(),
-            "view-index sync failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-
-        db_str.to_string()
-    })
+pub async fn get(app: &Router, uri: &str) -> (StatusCode, HeaderMap, Bytes) {
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let (parts, body) = response.into_parts();
+    (
+        parts.status,
+        parts.headers,
+        to_bytes(body, 4 << 20).await.unwrap(),
+    )
 }
 
-pub fn repo_port() -> SqliteRepository {
-    SqliteRepository::new(db_path()).unwrap()
+pub async fn html(app: &Router, uri: &str, expected: StatusCode) -> String {
+    let (status, headers, bytes) = get(app, uri).await;
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(status, expected, "{uri}: {body}");
+    assert_eq!(headers["content-type"], "text/html; charset=utf-8", "{uri}");
+    assert!(
+        headers["server-timing"]
+            .to_str()
+            .unwrap()
+            .contains("total;dur="),
+        "{uri}"
+    );
+    body
 }
 
-#[allow(dead_code)]
-pub fn git_port() -> GitRepository {
-    GitRepository::new()
-}
-
-fn index_bin() -> String {
-    std::env::var("VIEW_INDEX_BIN").unwrap_or_else(|_| "../view-index/build/view-index".to_string())
+pub async fn redirect(app: &Router, uri: &str, target: &str) {
+    let (status, headers, _) = get(app, uri).await;
+    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT, "{uri}");
+    assert_eq!(headers["location"], target, "{uri}");
+    html(app, target, StatusCode::OK).await;
 }

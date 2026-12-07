@@ -47,11 +47,12 @@ pub async fn default_handler(
     State(state): State<AppState>,
     Path(repo_name): Path<String>,
 ) -> Result<Redirect, AppError> {
-    let ctx = super::repo_context(&state, &repo_name).await?;
+    let repo = require_repo(&state, &repo_name).await?;
+    let default_rev = super::default_rev(&state, &repo).await?;
     Ok(Redirect::temporary(&path_route(
         &repo_name,
         "tree",
-        &ctx.default_rev,
+        &default_rev,
         "",
     )))
 }

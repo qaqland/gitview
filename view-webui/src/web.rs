@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
 use axum::{
     Router,
     extract::{Request, State},
@@ -7,7 +10,7 @@ use axum::{
     routing::get,
 };
 
-use crate::config::AppConfig;
+use crate::config::{self, AppConfig, Cli};
 use crate::data::{GitRepository, RepositoryPort, SqliteRepository};
 use crate::error::AppError;
 use crate::page;
@@ -16,7 +19,7 @@ use crate::page;
 pub struct AppState {
     pub repo_port: SqliteRepository,
     pub git_port: GitRepository,
-    pub config: AppConfig,
+    pub config: Arc<ArcSwap<AppConfig>>,
 }
 
 impl AppState {
@@ -24,12 +27,66 @@ impl AppState {
         Self {
             repo_port,
             git_port,
-            config,
+            config: Arc::new(ArcSwap::from_pointee(config)),
+        }
+    }
+
+    /// Re-reads the configuration file; a broken one leaves the old settings in place.
+    pub async fn reload(&self, cli: &Cli) {
+        let mut next = match AppConfig::reload(cli) {
+            Ok(next) => next,
+            Err(error) => {
+                tracing::error!("reload failed, keeping the old configuration: {error:#}");
+                return;
+            }
+        };
+        let old = self.config.load_full();
+        if next.database != old.database || next.bind != old.bind {
+            tracing::warn!("changes to database or bind need a restart");
+            next.database.clone_from(&old.database);
+            next.bind.clone_from(&old.bind);
+        }
+        self.config.store(Arc::new(next));
+        tracing::info!("configuration reloaded");
+        self.warn_config_problems().await;
+    }
+
+    /// Startup and reload only: a repository may still be registered, and a
+    /// configured ref may still be synced. Never called per request.
+    pub async fn warn_config_problems(&self) {
+        let config = self.config.load_full();
+        for name in config.site.repo_names() {
+            let repo = match self.repo_port.get_repository(name).await {
+                Ok(Some(repo)) => repo,
+                Ok(None) => {
+                    tracing::warn!(repo = name, "configured repository is not registered");
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "cannot check configured repositories");
+                    return;
+                }
+            };
+            let Some(preferred) = config.site.default_ref(name) else {
+                continue;
+            };
+            match self.repo_port.has_ref(repo.id, preferred).await {
+                Ok(true) => {}
+                Ok(false) => tracing::warn!(
+                    repo = name,
+                    default_ref = preferred,
+                    "configured default-ref does not exist"
+                ),
+                Err(error) => {
+                    tracing::warn!(%error, "cannot check configured default-refs");
+                    return;
+                }
+            }
         }
     }
 }
 
-pub fn router() -> Router<AppState> {
+pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(page::repo_list::handler))
         .route("/static/view.css", get(css))
@@ -51,11 +108,16 @@ pub fn router() -> Router<AppState> {
         .route("/{repo}/-/diff/{*tail}", get(page::diff::handler))
         .route("/{repo}/-/commit/{hash}", get(page::commit::handler))
         .fallback(not_found)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            config::scope_request,
+        ))
         .layer(middleware::from_fn(crate::debug_timing::scope_request))
+        .with_state(state)
 }
 
-async fn css(State(state): State<AppState>) -> impl IntoResponse {
-    let css = match &state.config.css {
+async fn css() -> impl IntoResponse {
+    let css = match config::current().site.css() {
         Some(path) => std::fs::read_to_string(path)
             .map(std::borrow::Cow::Owned)
             .unwrap_or(std::borrow::Cow::Borrowed(include_str!(

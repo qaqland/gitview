@@ -190,11 +190,7 @@ async fn respond(
             Redirect::temporary(&path_route(&repo_name, view.op(), target, &path)).into_response(),
         );
     }
-    let default = state
-        .repo_port
-        .default_rev(&repo)
-        .await
-        .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
+    let default = super::default_rev(&state, &repo).await?;
     let page = load(&state.repo_port, &repo_name)
         .await
         .map_err(|e| AppError::from_domain(e, Some(repo)))?;

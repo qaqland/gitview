@@ -21,7 +21,7 @@ breadcrumb, and actions. `commit` omits the breadcrumb row.
 
 - Left: `projects / {repo} · {type}`, with the object type as plain text:
   `tree`, `blob`, `log`, or `commit`. The type is never a link and is never blue.
-- `projects` returns to the repository list. The repository name links to
+- `projects` (or the configured `site.title`) returns to the repository list. The repository name links to
   `/{repo}/-/tree`, which redirects to the default branch root.
 - The site/repository links, object type, and right-hand ref share one row;
   they wrap only when the screen is too narrow.
@@ -39,7 +39,8 @@ breadcrumb, and actions. `commit` omits the breadcrumb row.
   the default branch. Other ancestors keep the current view for their path.
   The final segment is plain text and not blue.
 - At the root, show the repository description in place of the breadcrumb.
-  Use the same Git description as the project list; omit this row when empty.
+  Use the same description as the project list; omit this row when empty.
+  The configured homepage link and clone URL follow on their own lines.
 - `commit` hides this row.
 - On narrow screens the middle is truncated: `… / net / e1000.c`. The page
   itself never scrolls horizontally.
@@ -173,7 +174,9 @@ is linked.
   produce a contextual error. The default marker is plain muted text, not a badge.
 - Repository list: Name / Description / Updated (UTC) table with no decoration.
   No visible heading below the `projects` site link; keep a screen-reader-only
-  heading. Row timestamps omit the redundant UTC suffix.
+  heading. Row timestamps omit the redundant UTC suffix. A repository whose first
+  sync has not finished shows `Indexing` instead of a time; its pages return 503
+  with a short explanation.
 - Errors: status, requested location when known, a plain message, and recovery
   links. No stack traces or internal paths.
 

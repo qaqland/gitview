@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use deadpool_sqlite::{Config, Pool, Runtime};
-use moka::future::Cache;
 use view_query::{LogPath, QueryError, RefKind};
 
 use crate::data::{HistoryPage, RefRecord, RepositoryPort, RepositoryRecord, ResolvedRev};
@@ -9,7 +8,6 @@ use crate::error::DomainError;
 #[derive(Clone)]
 pub struct SqliteRepository {
     pool: Pool,
-    repo_cache: Cache<String, RepositoryRecord>,
 }
 
 impl SqliteRepository {
@@ -21,10 +19,7 @@ impl SqliteRepository {
         );
         let cfg = Config::new(path);
         let pool = cfg.create_pool(Runtime::Tokio1)?;
-        Ok(Self {
-            pool,
-            repo_cache: Cache::new(256),
-        })
+        Ok(Self { pool })
     }
 
     async fn interact<T, F>(&self, operation: &'static str, f: F) -> Result<T, DomainError>
@@ -58,32 +53,37 @@ impl RepositoryPort for SqliteRepository {
     }
 
     async fn get_repository(&self, name: &str) -> Result<Option<RepositoryRecord>, DomainError> {
-        let cached = {
-            let _timer = crate::debug_timing::start("cache.get_repository");
-            self.repo_cache.get(name).await
-        };
-        if let Some(repo) = cached {
-            return Ok(Some(repo));
-        }
         let name = name.to_string();
-        let repo = self
-            .interact("sqlite.get_repository", move |conn| {
-                view_query::get_repository(conn, &name).map_err(query_error)
-            })
-            .await?;
-        if let Some(ref repo) = repo {
-            self.repo_cache
-                .insert(repo.name.clone(), repo.clone())
-                .await;
-        }
-        Ok(repo)
+        self.interact("sqlite.get_repository", move |conn| {
+            view_query::get_repository(conn, &name).map_err(query_error)
+        })
+        .await
     }
 
-    async fn default_rev(&self, repo: &RepositoryRecord) -> Result<String, DomainError> {
+    async fn default_rev(
+        &self,
+        repo: &RepositoryRecord,
+        preferred: Option<&str>,
+    ) -> Result<String, DomainError> {
         let repo = repo.clone();
+        let preferred = preferred.map(str::to_owned);
         self.interact("sqlite.default_rev", move |conn| {
-            let rev = view_query::head_rev(conn, &repo).map_err(query_error)?;
+            let rev =
+                view_query::head_rev(conn, &repo, preferred.as_deref()).map_err(query_error)?;
             Ok(url_rev(&rev.input))
+        })
+        .await
+    }
+
+    async fn head_time(
+        &self,
+        repo: &RepositoryRecord,
+        preferred: Option<&str>,
+    ) -> Result<Option<i64>, DomainError> {
+        let repo = repo.clone();
+        let preferred = preferred.map(str::to_owned);
+        self.interact("sqlite.head_time", move |conn| {
+            view_query::head_time(conn, &repo, preferred.as_deref()).map_err(query_error)
         })
         .await
     }
@@ -105,18 +105,19 @@ impl RepositoryPort for SqliteRepository {
         .await
     }
 
-    async fn ref_time(&self, repo_id: i64, rev: &str) -> Result<Option<i64>, DomainError> {
-        let full_name = full_ref_name(rev);
-        self.interact("sqlite.ref_time", move |conn| {
-            // A missing default branch falls back to the newest ref in the repo.
-            let time =
-                view_query::ref_time(conn, repo_id, Some(&full_name)).map_err(query_error)?;
-            if time.is_some() {
-                return Ok(time);
-            }
-            view_query::ref_time(conn, repo_id, None).map_err(query_error)
-        })
-        .await
+    async fn has_ref(&self, repo_id: i64, full_name: &str) -> Result<bool, DomainError> {
+        let full_name = full_name.to_string();
+        let exists = self
+            .interact("sqlite.has_ref", move |conn| {
+                let exists = match view_query::resolve_ref(conn, repo_id, &full_name) {
+                    Ok(_) => true,
+                    Err(QueryError::RevNotFound) => false,
+                    Err(error) => return Err(query_error(error)),
+                };
+                Ok(exists)
+            })
+            .await?;
+        Ok(exists)
     }
 
     async fn list_refs(&self, repo_id: i64, ref_type: i64) -> Result<Vec<RefRecord>, DomainError> {

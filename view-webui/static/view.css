@@ -91,7 +91,9 @@ header.site {
 
 .crumbs,
 .repo-description,
+.repo-link,
 .actions { min-width: 0; font-size: 13px; }
+.repo-link { overflow-wrap: anywhere; }
 .crumbs ol {
   display: flex;
   flex-wrap: nowrap;

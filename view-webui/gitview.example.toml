@@ -1,0 +1,22 @@
+# Copy to gitview.toml. Relative paths start at this file's directory.
+[server]
+database = "view.db"
+bind = "127.0.0.1:3000"
+
+[site]
+title = "My projects"
+css = "static/view.css" # Omit to use the built-in stylesheet.
+highlight-size-limit = 256 # KiB; 0 disables, negative means unlimited.
+
+[defaults]
+description = "Git repository"
+hide = false # Hides from the list only.
+clone-url = "https://git.example.org/{name}.git"
+
+# Use the repository name shown by view-index -l.
+[repos."linux"]
+description = "Linux kernel"
+default-ref = "master" # Branch name or refs/tags/NAME.
+hide = false
+homepage = "https://kernel.org"
+clone-url = "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git"

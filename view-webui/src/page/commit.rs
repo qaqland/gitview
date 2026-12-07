@@ -96,6 +96,8 @@ pub async fn handler(
         header.status = Some(commit_status(&page.diff.commit.hash));
         header.path = Some(PathRow {
             description: String::new(),
+            homepage: None,
+            clone_url: None,
             root_repo_href: None,
             crumbs: Vec::new(),
             ellipsis: false,

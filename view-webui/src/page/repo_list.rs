@@ -1,6 +1,7 @@
 use askama::Template;
 use axum::{extract::State, response::Html};
 
+use crate::config::{self, SiteConfig};
 use crate::data::RepositoryPort;
 use crate::error::{AppError, DomainError};
 use crate::format::utc_time_without_zone;
@@ -11,6 +12,8 @@ pub struct RepoListRow {
     pub name: String,
     pub description: String,
     pub updated: Option<i64>,
+    /// The first sync has not published yet.
+    pub indexing: bool,
 }
 
 struct RepoRow {
@@ -22,43 +25,51 @@ struct RepoRow {
 
 #[derive(Template)]
 #[template(path = "repo_list.html")]
-struct RepoListTemplate {
+struct RepoListTemplate<'a> {
+    title: &'a str,
     rows: Vec<RepoRow>,
 }
 
 pub async fn handler(State(state): State<AppState>) -> Result<Html<String>, AppError> {
     async {
-        let rows = load(&state.repo_port).await.map_err(AppError::internal)?;
-        let content = render_body(&rows)?;
-        super::render("projects", None, None, content).map(Html)
+        let config = config::current();
+        let rows = load(&state.repo_port, &config.site)
+            .await
+            .map_err(AppError::internal)?;
+        let title = config.site.title();
+        let content = render_body(&rows, title)?;
+        super::render(title, None, None, content).map(Html)
     }
     .await
 }
 
-pub async fn load<R: RepositoryPort>(repo_port: &R) -> Result<Vec<RepoListRow>, DomainError> {
+pub async fn load<R: RepositoryPort>(
+    repo_port: &R,
+    site: &SiteConfig,
+) -> Result<Vec<RepoListRow>, DomainError> {
     let repos = repo_port.list_repositories().await?;
     let mut rows = Vec::new();
     for repo in repos {
-        let default_rev = repo_port
-            .default_rev(&repo)
-            .await
-            .unwrap_or_else(|_| "master".to_string());
+        if site.hide(&repo.name) {
+            continue;
+        }
         let updated = repo_port
-            .ref_time(repo.id, &default_rev)
+            .head_time(&repo, site.default_ref(&repo.name))
             .await
             .ok()
             .flatten();
-        let description = read_description(&repo.path);
+        let description = site.description(&repo.name, || read_description(&repo.path));
         rows.push(RepoListRow {
             name: repo.name,
             description,
             updated,
+            indexing: repo.published_commit_id.is_none(),
         });
     }
     Ok(rows)
 }
 
-fn render_body(rows: &[RepoListRow]) -> Result<String, AppError> {
+fn render_body(rows: &[RepoListRow], title: &str) -> Result<String, AppError> {
     let _timer = crate::debug_timing::start("render.body");
     let rows = rows
         .iter()
@@ -66,25 +77,24 @@ fn render_body(rows: &[RepoListRow]) -> Result<String, AppError> {
             href: crate::url::repo_route(&row.name),
             name: row.name.clone(),
             description: row.description.clone(),
-            updated: row
-                .updated
-                .map(utc_time_without_zone)
-                .unwrap_or_else(|| "--".to_string()),
+            updated: match row.updated {
+                _ if row.indexing => "Indexing".to_string(),
+                Some(time) => utc_time_without_zone(time),
+                None => "--".to_string(),
+            },
         })
         .collect();
-    RepoListTemplate { rows }
+    RepoListTemplate { title, rows }
         .render()
         .map_err(AppError::internal)
 }
 
-pub(super) fn read_description(repo_path: &str) -> String {
+/// The repository's own description; `None` when empty or Git's placeholder.
+pub(super) fn read_description(repo_path: &str) -> Option<String> {
     let _timer = crate::debug_timing::start("fs.read_description");
-    let Ok(repo) = git2::Repository::open(repo_path) else {
-        return String::new();
-    };
-    let path = repo.path().join("description");
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return String::new();
-    };
-    content.trim().to_string()
+    let repo = git2::Repository::open(repo_path).ok()?;
+    let content = std::fs::read_to_string(repo.path().join("description")).ok()?;
+    let content = content.trim();
+    (!content.is_empty() && !content.starts_with("Unnamed repository;"))
+        .then(|| content.to_string())
 }

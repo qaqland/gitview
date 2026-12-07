@@ -26,9 +26,21 @@ pub struct RefRecord {
 pub trait RepositoryPort: Send + Sync + 'static {
     async fn list_repositories(&self) -> Result<Vec<RepositoryRecord>, DomainError>;
     async fn get_repository(&self, name: &str) -> Result<Option<RepositoryRecord>, DomainError>;
-    async fn default_rev(&self, repo: &RepositoryRecord) -> Result<String, DomainError>;
+    /// `preferred` is a full ref name; one that does not exist is skipped.
+    async fn default_rev(
+        &self,
+        repo: &RepositoryRecord,
+        preferred: Option<&str>,
+    ) -> Result<String, DomainError>;
+    /// Time of the ref `default_rev` chooses.
+    async fn head_time(
+        &self,
+        repo: &RepositoryRecord,
+        preferred: Option<&str>,
+    ) -> Result<Option<i64>, DomainError>;
     async fn resolve_rev(&self, repo_id: i64, rev: &str) -> Result<ResolvedRev, DomainError>;
-    async fn ref_time(&self, repo_id: i64, rev: &str) -> Result<Option<i64>, DomainError>;
+    /// Whether this exact full ref name exists; used to check the configuration.
+    async fn has_ref(&self, repo_id: i64, full_name: &str) -> Result<bool, DomainError>;
     async fn list_refs(&self, repo_id: i64, ref_type: i64) -> Result<Vec<RefRecord>, DomainError>;
 
     async fn root_log(

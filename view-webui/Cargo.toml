@@ -10,26 +10,27 @@ name = "app"
 [dependencies]
 ammonia = "4"
 anyhow = "1"
+arc-swap = "1"
 askama = "0.12"
 async-trait = "0.1"
 axum = "0.8"
-clap = { version = "4", features = ["derive"] }
+comrak = { version = "0.56", default-features = false, features = ["syntect"] }
 deadpool-sqlite = "0.10"
+getopts = "0.2"
 # Only local object reads; no SSH/HTTPS transports are needed.
 git2 = { version = "0.20", default-features = false }
 html-escape = "0.2"
-moka = { version = "0.12", features = ["future"] }
 percent-encoding = "2"
-url = "2"
 rusqlite = "0.33"
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 thiserror = "2"
 time = { version = "0.3", features = ["formatting"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-comrak = { version = "0.56", default-features = false, features = ["syntect"] }
-syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+url = "2"
 view-query = { path = "../view-query" }
 
 [dev-dependencies]

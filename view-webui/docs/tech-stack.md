@@ -83,29 +83,31 @@ is handled by other services outside this server.
 
 ## Cache
 
-Use `moka` for in-process caching.
+Do not cache database contents in the process. Every request reads the latest
+published snapshot, so a sync is visible without a restart.
 
-Responsibilities:
+## Configuration
 
-```text
-hot repository metadata
-ref resolution
-small query results
-render-independent data objects
-```
-
-Initial cache candidates:
+At startup `view-webui` selects `-c FILE`, then `VIEW_CONFIG`, then
+`./gitview.toml`. Only the last path may be missing at startup. `serde` + `toml`
+parse the file; on Unix, SIGHUP reloads the same path via `arc-swap`, even if
+`gitview.toml` was created after startup. Each request uses one
+snapshot (`config::current()`), which also serves error pages.
 
 ```text
-repository lookup by name
-ref lookup by repository and show name
-commit lookup by hash prefix or full hash
-file path to file_id lookup
-small recent log pages
+[server]    database, bind              startup only; -t / -b override
+[site]      title, css, highlight-size-limit
+[defaults]  description, hide, clone-url
+[repos.X]   description, default-ref, hide, homepage, clone-url
 ```
 
-Cache entries should be safe to drop at any time. SQLite remains the source of
-truth.
+Unknown keys are errors, and a key in a table that does not define it is an
+error too. Relative `database` and `css` paths start at the file's directory.
+There is no built-in database path: `-t`, `server.database`, or
+`VIEW_DATABASE` must provide one. A failed reload keeps the old file's
+settings; changes to `database` and `bind` need a restart.
+
+See [gitview.example.toml](../gitview.example.toml) for an example with all supported fields.
 
 ## Boundaries
 

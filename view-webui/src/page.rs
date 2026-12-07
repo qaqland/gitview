@@ -1,5 +1,6 @@
 use askama::Template;
 
+use crate::config;
 use crate::data::{RepositoryPort, RepositoryRecord, ResolvedRev, short_hash};
 use crate::debug_timing;
 use crate::error::AppError;
@@ -56,6 +57,8 @@ pub struct ActionLink {
 #[derive(Clone)]
 pub struct PathRow {
     pub description: String,
+    pub homepage: Option<String>,
+    pub clone_url: Option<String>,
     pub root_repo_href: Option<String>,
     pub crumbs: Vec<Crumb>,
     pub actions: Vec<ActionLink>,
@@ -84,13 +87,13 @@ impl RepoHeader {
 
 pub struct RepoContext {
     pub repo: RepositoryRecord,
-    pub default_rev: String,
     pub rev: ResolvedRev,
 }
 
 #[derive(Template)]
 #[template(path = "header.html")]
 struct HeaderTemplate<'a> {
+    site_title: &'a str,
     header: Option<&'a RepoHeader>,
 }
 
@@ -105,6 +108,10 @@ struct PageTemplate {
     generated: String,
     version: &'static str,
 }
+
+#[derive(Template)]
+#[template(path = "indexing.html")]
+struct IndexingTemplate;
 
 #[derive(Template)]
 #[template(path = "error.html")]
@@ -126,9 +133,12 @@ pub fn render(
 ) -> Result<String, AppError> {
     let header_html = {
         let _timer = debug_timing::start("render.header");
-        HeaderTemplate { header }
-            .render()
-            .map_err(AppError::internal)?
+        HeaderTemplate {
+            site_title: config::current().site.title(),
+            header,
+        }
+        .render()
+        .map_err(AppError::internal)?
     };
     let (alternate_markdown_href, alternate_text_href) = match alternate {
         Some((md, txt)) => (md.to_string(), txt.to_string()),
@@ -151,7 +161,11 @@ pub fn render(
 
 pub fn render_error(error: &AppError) -> String {
     let header = error.repo.as_ref().map(|repo| RepoHeader::new(&repo.name));
-    let body = {
+    let body = if error.indexing {
+        IndexingTemplate
+            .render()
+            .unwrap_or_else(|_| "template error".to_string())
+    } else {
         let _timer = debug_timing::start("render.error_body");
         ErrorTemplate {
             status: error.status.as_u16(),
@@ -189,7 +203,8 @@ pub fn render_error(error: &AppError) -> String {
         .render()
         .unwrap_or_else(|_| "template error".to_string())
     };
-    render("Error", header.as_ref(), None, body).unwrap_or_else(|_| {
+    let title = if error.indexing { "Indexing" } else { "Error" };
+    render(title, header.as_ref(), None, body).unwrap_or_else(|_| {
         format!(
             "<!doctype html><html><body><h1>Error {}</h1></body></html>",
             error.status.as_u16()
@@ -197,32 +212,14 @@ pub fn render_error(error: &AppError) -> String {
     })
 }
 
-pub async fn repo_context(state: &AppState, repo_name: &str) -> Result<RepoContext, AppError> {
-    let repo = require_repo(state, repo_name).await?;
-    let default_rev = state
+/// The default revision in URL form, honoring `default-ref`.
+pub async fn default_rev(state: &AppState, repo: &RepositoryRecord) -> Result<String, AppError> {
+    let config = config::current();
+    state
         .repo_port
-        .default_rev(&repo)
+        .default_rev(repo, config.site.default_ref(&repo.name))
         .await
-        .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
-    let rev = state
-        .repo_port
-        .resolve_rev(repo.id, &default_rev)
-        .await
-        .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
-    Ok(RepoContext {
-        repo,
-        default_rev,
-        rev,
-    })
-}
-
-pub async fn repo_context_at_rev(
-    state: &AppState,
-    repo_name: &str,
-    rev_name: &str,
-) -> Result<RepoContext, AppError> {
-    let repo = require_repo(state, repo_name).await?;
-    repo_context_at_rev_for_repo(state, repo, rev_name).await
+        .map_err(|e| AppError::from_domain(e, Some(repo.clone())))
 }
 
 pub async fn repo_context_at_rev_for_repo(
@@ -230,30 +227,25 @@ pub async fn repo_context_at_rev_for_repo(
     repo: RepositoryRecord,
     rev_name: &str,
 ) -> Result<RepoContext, AppError> {
-    let default_rev = state
-        .repo_port
-        .default_rev(&repo)
-        .await
-        .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
     let rev = state
         .repo_port
         .resolve_rev(repo.id, rev_name)
         .await
         .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
-    Ok(RepoContext {
-        repo,
-        default_rev,
-        rev,
-    })
+    Ok(RepoContext { repo, rev })
 }
 
 pub async fn require_repo(state: &AppState, repo_name: &str) -> Result<RepositoryRecord, AppError> {
-    state
+    let repo = state
         .repo_port
         .get_repository(repo_name)
         .await
         .map_err(AppError::internal)?
-        .ok_or_else(|| AppError::not_found("repository not found", None))
+        .ok_or_else(|| AppError::not_found("repository not found", None))?;
+    if repo.published_commit_id.is_none() {
+        return Err(AppError::indexing(repo));
+    }
+    Ok(repo)
 }
 
 pub fn split_tail(tail: &str, require_path: bool) -> Result<(String, String), AppError> {
@@ -407,12 +399,14 @@ pub fn path_row(
             actions
         }
     };
+    let config = config::current();
+    let site = path.is_empty().then_some(&config.site);
     PathRow {
-        description: if path.is_empty() {
-            repo_list::read_description(&repository.path)
-        } else {
-            String::new()
-        },
+        description: site
+            .map(|site| site.description(repo, || repo_list::read_description(&repository.path)))
+            .unwrap_or_default(),
+        homepage: site.and_then(|site| site.homepage(repo)).map(str::to_owned),
+        clone_url: site.and_then(|site| site.clone_url(repo)),
         root_repo_href: path.is_empty().then(|| repo_route(repo)),
         ellipsis: crumbs.len() > 2,
         crumbs,

@@ -112,7 +112,7 @@ pub async fn handler(
             None
         };
         // Keep source anchors in preview responses: URL fragments are not sent to the server.
-        let lines = render_lines(&page, state.config.highlight_size_limit).await;
+        let lines = render_lines(&page, crate::config::current().site.highlight_size_limit()).await;
         let current_action = if preview_html.is_some() {
             "Preview"
         } else {
