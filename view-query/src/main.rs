@@ -96,7 +96,7 @@ fn query(conn: &mut Connection, args: &Args) -> Result<(String, HistoryPage), Qu
     let repo = get_repository(&tx, &args.repo)?.ok_or(QueryError::RepoNotFound)?;
     let rev = match args.rev.as_deref() {
         Some(rev) => resolve_rev(&tx, repo.id, rev)?,
-        None => head_rev(&tx, &repo)?,
+        None => head_rev(&tx, &repo, None)?,
     };
     let after = args.after.as_deref();
     let page = match args.path.as_deref() {

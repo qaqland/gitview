@@ -8,8 +8,8 @@ mod repository;
 pub use error::QueryError;
 pub use history::{HistoryPage, LogPath, latest_change, path_log, root_log};
 pub use repository::{
-    RefKind, RefRecord, RepositoryRecord, ResolvedRev, get_repository, head_rev, list_refs,
-    list_repositories, ref_time, resolve_hash, resolve_ref, resolve_rev,
+    RefKind, RefRecord, RepositoryRecord, ResolvedRev, get_repository, head_rev, head_time,
+    list_refs, list_repositories, ref_time, resolve_hash, resolve_ref, resolve_rev,
 };
 pub use rusqlite::Connection;
 

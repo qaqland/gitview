@@ -328,6 +328,10 @@ fn checked_cursor(conn: &Connection, repo_id: i64, input: i64, cursor: &str) -> 
     Ok(id)
 }
 
+/// The newest commit at or below `input` on its first-parent chain that touched
+/// `path_id`. Candidates come deepest first, so the first one on the chain is the
+/// answer; each carries its own depth, so testing it is jumping `input` up by
+/// `input_depth - depth`, i.e. `popcount(k)` probes into the `ancestors` skip list.
 fn find_path_start(
     conn: &Connection,
     repo_id: i64,
@@ -335,20 +339,43 @@ fn find_path_start(
     input: i64,
 ) -> Result<Option<i64>> {
     let input_depth = depth(conn, input)?;
-    let mut stmt = conn.prepare_cached(
-        "SELECT cg.commit_id
-           FROM changes AS cg
-           JOIN commits AS c
-             ON c.commit_id = cg.commit_id
-          WHERE cg.path_id = ?1
-            AND c.repository_id = ?2
-            AND c.first_depth <= ?3
-          ORDER BY c.first_depth DESC;",
+    // `changes.first_depth` is copied from `commits` by the backfill; NULL rows
+    // (not backfilled) are excluded by the comparison.
+    let mut candidates = conn.prepare_cached(
+        "SELECT commit_id
+              , first_depth
+           FROM changes
+          WHERE path_id = ?1
+            AND repository_id = ?2
+            AND first_depth <= ?3
+          ORDER BY first_depth DESC;",
     )?;
-    let mut rows = stmt.query(params![path_id, repo_id, input_depth])?;
+    let mut jump = conn.prepare_cached(
+        "SELECT ancestor_id
+           FROM ancestors
+          WHERE commit_id = ?1
+            AND exponent = ?2;",
+    )?;
+    let mut rows = candidates.query(params![path_id, repo_id, input_depth])?;
     while let Some(row) = rows.next()? {
-        let candidate = row.get(0)?;
-        if is_first_parent_ancestor(conn, candidate, input)? {
+        let candidate: i64 = row.get(0)?;
+        let candidate_depth: i64 = row.get(1)?;
+        // The first-parent commit at `candidate_depth` is unique, so `candidate`
+        // is on the chain iff jumping `input` up by the depth difference lands on it.
+        let mut current = input;
+        let mut delta = input_depth - candidate_depth;
+        let mut exponent = 0;
+        while delta > 0 {
+            if delta & 1 == 1 {
+                current = jump
+                    .query_row(params![current, exponent], |row| row.get(0))
+                    .optional()?
+                    .ok_or(QueryError::IncompleteIndex("missing ancestor jump"))?;
+            }
+            delta >>= 1;
+            exponent += 1;
+        }
+        if current == candidate {
             return Ok(Some(candidate));
         }
     }

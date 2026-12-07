@@ -8,6 +8,8 @@ pub struct RepositoryRecord {
     pub name: String,
     pub path: String,
     pub head: Option<String>,
+    /// `None` until the first sync publishes: registered, but nothing to show yet.
+    pub published_commit_id: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +39,7 @@ pub fn list_repositories(conn: &Connection) -> Result<Vec<RepositoryRecord>> {
               , repository_name
               , repository_path
               , repository_head
+              , published_commit_id
            FROM repositories
           ORDER BY repository_name;",
     )?;
@@ -52,6 +55,7 @@ pub fn get_repository(conn: &Connection, name: &str) -> Result<Option<Repository
               , repository_name
               , repository_path
               , repository_head
+              , published_commit_id
            FROM repositories
           WHERE repository_name = ?1;",
     )?;
@@ -59,43 +63,89 @@ pub fn get_repository(conn: &Connection, name: &str) -> Result<Option<Repository
     Ok(repository)
 }
 
-/// The repository's default branch. `view-index` records HEAD once at `-a`; if
-/// that branch has since been deleted, fall back like `view-index` does (`main`,
-/// `master`, `dev`), then to the newest branch, then to the newest tag.
-/// `ResolvedRev::input` is the full ref name that was chosen.
-pub fn head_rev(conn: &Connection, repo: &RepositoryRecord) -> Result<ResolvedRev> {
-    let head = repo.head.as_deref().map(|head| {
-        if head.starts_with("refs/") {
-            head.to_owned()
+/// The repository's default ref: `preferred` (a caller override such as
+/// `default-ref`), then the recorded HEAD, then `main`/`master`, then the newest
+/// branch, then the newest tag. Short names mean branches. A `preferred` that
+/// does not exist is skipped silently; `ResolvedRev::input` is the chosen full
+/// name, so callers can detect that fallback.
+pub fn head_rev(
+    conn: &Connection,
+    repo: &RepositoryRecord,
+    preferred: Option<&str>,
+) -> Result<ResolvedRev> {
+    head_ref(conn, repo, preferred)?
+        .map(|(rev, _)| rev)
+        .ok_or(QueryError::RevNotFound)
+}
+
+/// Timestamp of the ref [`head_rev`] chooses, or `None` for a repository without refs.
+pub fn head_time(
+    conn: &Connection,
+    repo: &RepositoryRecord,
+    preferred: Option<&str>,
+) -> Result<Option<i64>> {
+    Ok(head_ref(conn, repo, preferred)?.map(|(_, time)| time))
+}
+
+fn head_ref(
+    conn: &Connection,
+    repo: &RepositoryRecord,
+    preferred: Option<&str>,
+) -> Result<Option<(ResolvedRev, i64)>> {
+    let full = |name: &str| {
+        if name.starts_with("refs/") {
+            name.to_owned()
         } else {
-            format!("refs/heads/{head}")
+            format!("refs/heads/{name}")
         }
-    });
-    let fallbacks = ["refs/heads/main", "refs/heads/master", "refs/heads/dev"];
-    for full_name in head.iter().map(String::as_str).chain(fallbacks) {
-        match resolve_ref(conn, repo.id, full_name) {
-            Err(QueryError::RevNotFound) => {}
-            resolved => return resolved,
-        }
-    }
+    };
+    // Pick and read the ref in one snapshot. Rank only the four exact-name
+    // candidates; COALESCE consults the newest-ref fallback only on a miss.
     let mut stmt = conn.prepare_cached(
-        "SELECT r.full_name
+        "WITH candidates(priority, name) AS (
+             VALUES (1, ?2)
+                  , (2, ?3)
+                  , (3, 'refs/heads/main')
+                  , (4, 'refs/heads/master')
+         )
+         SELECT r.full_name
               , c.commit_hash
+              , r.ref_time
            FROM refs AS r
            JOIN commits AS c
              ON c.commit_id = r.commit_id
             AND c.repository_id = r.repository_id
           WHERE r.repository_id = ?1
-          ORDER BY r.ref_type
-                 , r.ref_time DESC
-                 , r.full_name
-          LIMIT 1;",
+            AND r.full_name = COALESCE(
+                  (SELECT n.name
+                     FROM candidates AS n
+                     JOIN refs AS f
+                       ON f.repository_id = ?1
+                      AND f.full_name = n.name
+                    ORDER BY n.priority
+                    LIMIT 1)
+                , (SELECT full_name
+                     FROM refs
+                    WHERE repository_id = ?1
+                    ORDER BY ref_type
+                           , ref_time DESC
+                           , full_name
+                    LIMIT 1)
+                );",
     )?;
-    let (input, commit_hash) = stmt
-        .query_row([repo.id], |row| Ok((row.get(0)?, row.get(1)?)))
-        .optional()?
-        .ok_or(QueryError::RevNotFound)?;
-    Ok(ResolvedRev { input, commit_hash })
+    let chosen = stmt
+        .query_row(
+            params![repo.id, preferred.map(full), repo.head.as_deref().map(full)],
+            |row| {
+                let rev = ResolvedRev {
+                    input: row.get(0)?,
+                    commit_hash: row.get(1)?,
+                };
+                Ok((rev, row.get(2)?))
+            },
+        )
+        .optional()?;
+    Ok(chosen)
 }
 
 pub fn list_refs(conn: &Connection, repo_id: i64, kind: RefKind) -> Result<Vec<RefRecord>> {
@@ -189,6 +239,8 @@ pub fn resolve_hash(conn: &Connection, repo_id: i64, prefix: &str) -> Result<Res
     Ok(resolved)
 }
 
+/// Only published commits: a sync writes commits before it publishes them,
+/// and those above `published_commit_id` may still lack their history.
 pub(crate) fn commit_by_prefix(
     conn: &Connection,
     repo_id: i64,
@@ -203,6 +255,11 @@ pub(crate) fn commit_by_prefix(
            FROM commits
           WHERE repository_id = ?1
             AND commit_hash GLOB ?2
+            AND commit_id <= (
+                SELECT published_commit_id
+                  FROM repositories
+                 WHERE repository_id = ?1
+                )
           LIMIT 2;",
     )?;
     // GLOB uses the BINARY hash index; Git stores hashes in lowercase.
@@ -225,6 +282,7 @@ fn read_repository(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepositoryRecord
         name: row.get(1)?,
         path: row.get(2)?,
         head: head.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()),
+        published_commit_id: row.get(4)?,
     };
     Ok(repository)
 }
