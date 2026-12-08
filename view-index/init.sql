@@ -65,15 +65,9 @@ CREATE INDEX IF NOT EXISTS idx_commit_hash
      , commit_hash
        );
 
-CREATE INDEX IF NOT EXISTS idx_parent_hash
+CREATE INDEX IF NOT EXISTS idx_commits_repo
     ON commits (
        repository_id
-     , parent_hash
-       );
-
-CREATE INDEX IF NOT EXISTS idx_commit_hash_only
-    ON commits (
-       commit_hash
        );
 
 CREATE TABLE IF NOT EXISTS paths
