@@ -359,6 +359,11 @@ db_step(sqlite3_stmt *stmt)
 	return rc;
 }
 
+// WAL pages before an automatic checkpoint (SQLite default: 1000).
+#ifndef DB_WAL_AUTOCHECKPOINT
+#define DB_WAL_AUTOCHECKPOINT 16384
+#endif
+
 // Test-only hooks, compiled in with meson -Dtest_hooks=true.
 enum test_phase {
 	TEST_NONE,
@@ -413,9 +418,9 @@ test_wal_hook(void *arg, sqlite3 *db, const char *name, int frames)
 	if (++test.commits == test.crash_commit)
 		raise(SIGKILL);
 
-	// Keeps the default autocheckpoint this hook replaces.
+	// Keeps the autocheckpoint this hook replaces.
 	(void)arg;
-	if (frames >= 1000)
+	if (frames >= DB_WAL_AUTOCHECKPOINT)
 		sqlite3_wal_checkpoint(db, name);
 	return SQLITE_OK;
 }
@@ -509,6 +514,8 @@ db_open(const char *path)
 
 	dbg("database opened, initializing schema");
 
+	// Before test_init: this would replace its WAL hook.
+	sqlite3_wal_autocheckpoint(db, DB_WAL_AUTOCHECKPOINT);
 	test_init(db, path);
 
 	const char schema[] = {
@@ -576,7 +583,7 @@ db_exec(const char *sql)
 }
 
 #ifndef DB_BATCH_SIZE
-#define DB_BATCH_SIZE 1024
+#define DB_BATCH_SIZE 65536
 #endif
 
 static size_t db_batch_count = 0;
