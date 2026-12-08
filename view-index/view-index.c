@@ -1424,6 +1424,7 @@ backfill_one_path(int64_t path_id, int64_t repository_id,
 
 	memset(buf->bitmap, 0, buf->bitmap_size);
 	size_t pending_count = 0;
+	uint32_t min_depth = UINT32_MAX;
 
 	// Build bitmap of all commits that touched this path in this
 	// repository, and collect pending commit_ids that need updating.
@@ -1441,6 +1442,8 @@ backfill_one_path(int64_t path_id, int64_t repository_id,
 			    commit_id);
 
 		buf->bitmap[commit_local / 8] |= 1u << (commit_local % 8);
+		if (idx->first_depth[commit_local] < min_depth)
+			min_depth = idx->first_depth[commit_local];
 
 		if (need_update) {
 			ALLOC_GROW(buf->pending, pending_count + 1,
@@ -1454,8 +1457,10 @@ backfill_one_path(int64_t path_id, int64_t repository_id,
 		uint32_t curr = buf->pending[i];
 		uint32_t last = curr;
 
+		// Depth drops by one per step: nothing below min_depth is set.
 		uint32_t ancestor = idx->parent_local[curr];
-		while (ancestor != UINT32_MAX) {
+		while (ancestor != UINT32_MAX &&
+		       idx->first_depth[ancestor] >= min_depth) {
 			if (buf->bitmap[ancestor / 8] &
 			    (1u << (ancestor % 8))) {
 				last = ancestor;
