@@ -283,19 +283,16 @@ const char *texts[STMT_COUNT] = {
 		 WHERE repository_id = ?1
 		   AND is_dirty IS NOT NULL;
 	),
-	// There is no path_id to seek on here, so drive from commits.
-	// Filtering changes.repository_id alone scans the whole path index.
 	[STMT_BACKFILL_LIST_PATHS] = SQL(
-		SELECT DISTINCT cg.path_id
-		  FROM changes AS cg
-		  JOIN commits AS c
-		    ON c.commit_id = cg.commit_id
-		 WHERE c.repository_id = ?1
-		   AND cg.last_commit_id IS NULL;
+		SELECT DISTINCT +path_id
+		  FROM changes
+		 WHERE commit_id > ?2
+		   AND +repository_id = ?1
+		   AND last_commit_id IS NULL;
 	),
 	[STMT_BACKFILL_PATH_COMMITS] = SQL(
 		SELECT cg.commit_id
-		     , cg.last_commit_id IS NULL AS need_update
+		     , cg.commit_id > ?3 AS need_update
 		  FROM changes AS cg
 		 WHERE cg.path_id = ?1
 		   AND cg.repository_id = ?2;
@@ -1420,7 +1417,8 @@ update_change(int64_t path_id, int64_t commit_id, int64_t last_commit_id,
 
 static void
 backfill_one_path(int64_t path_id, int64_t repository_id,
-		  const struct backfill_index *idx, struct backfill_buf *buf)
+		  int64_t published_commit_id, const struct backfill_index *idx,
+		  struct backfill_buf *buf)
 {
 	sqlite3_stmt *get_commits = stmts[STMT_BACKFILL_PATH_COMMITS];
 
@@ -1432,6 +1430,7 @@ backfill_one_path(int64_t path_id, int64_t repository_id,
 	sqlite3_reset(get_commits);
 	sqlite3_bind_int64(get_commits, 1, path_id);
 	sqlite3_bind_int64(get_commits, 2, repository_id);
+	sqlite3_bind_int64(get_commits, 3, published_commit_id);
 	while (db_step(get_commits) == SQLITE_ROW) {
 		int64_t commit_id = sqlite3_column_int64(get_commits, 0);
 		int need_update = sqlite3_column_int(get_commits, 1);
@@ -1471,7 +1470,7 @@ backfill_one_path(int64_t path_id, int64_t repository_id,
 }
 
 static uint64_t
-backfill_repository(int64_t repository_id)
+backfill_repository(int64_t repository_id, int64_t published_commit_id)
 {
 	dbg("backfilling repository %" PRId64, repository_id);
 
@@ -1495,6 +1494,7 @@ backfill_repository(int64_t repository_id)
 	sqlite3_stmt *list_paths = stmts[STMT_BACKFILL_LIST_PATHS];
 	sqlite3_reset(list_paths);
 	sqlite3_bind_int64(list_paths, 1, repository_id);
+	sqlite3_bind_int64(list_paths, 2, published_commit_id);
 	while (db_step(list_paths) == SQLITE_ROW) {
 		ALLOC_GROW(path_ids, path_total + 1, path_ids_alloc);
 		path_ids[path_total++] = sqlite3_column_int64(list_paths, 0);
@@ -1519,7 +1519,8 @@ backfill_repository(int64_t repository_id)
 	CALLOC_ARRAY(buf.bitmap, bitmap_size);
 
 	for (size_t i = 0; i < path_total; i++) {
-		backfill_one_path(path_ids[i], repository_id, idx, &buf);
+		backfill_one_path(path_ids[i], repository_id,
+				  published_commit_id, idx, &buf);
 		display_progress(paths, i + 1);
 	}
 	db_batch_flush();
@@ -1594,7 +1595,8 @@ run_sync(const char *name)
 	uint64_t paths_backfilled = 0;
 	if (progress.last_commit_id) {
 		test_phase(TEST_WALK);
-		paths_backfilled = backfill_repository(repository_id);
+		paths_backfilled =
+		    backfill_repository(repository_id, published_commit_id);
 		published_commit_id = progress.last_commit_id;
 	}
 	publish_refs(repository_id, &snapshot, published_commit_id, synced_at);
