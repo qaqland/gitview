@@ -1561,10 +1561,6 @@ run_sync(const char *name)
 	// metadata.
 	save_commit_buffer = 0;
 
-	// Reduce Git's internal caches; we stream objects and don't need big
-	// caches.
-	the_repository->settings.delta_base_cache_limit = 0;
-
 	// Initialize on-demand cache for path lookups.
 	strmap_init(&path_map);
 
