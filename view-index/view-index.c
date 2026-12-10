@@ -252,6 +252,10 @@ enum {
 	STMT_INSERT_REPOSITORY,
 	STMT_GET_REPOSITORY_BY_PATH,
 	STMT_GET_REPOSITORY_BY_NAME,
+	STMT_REMOVE_REFS,
+	STMT_REMOVE_ANCESTORS,
+	STMT_REMOVE_CHANGES,
+	STMT_REMOVE_COMMITS,
 	STMT_DELETE_REPOSITORY,
 	STMT_LIST_REPOSITORIES,
 	STMT_UPDATE_PUBLISHED,
@@ -313,9 +317,33 @@ const char *texts[STMT_COUNT] = {
 		 WHERE repository_name = ?1
 		 LIMIT 1;
 	),
+	[STMT_REMOVE_REFS] = SQL(
+		DELETE FROM refs
+		 WHERE repository_id = ?1;
+	),
+	[STMT_REMOVE_ANCESTORS] = SQL(
+		DELETE FROM ancestors
+		 WHERE commit_id IN (
+		       SELECT commit_id
+		         FROM commits
+		        WHERE repository_id = ?1
+		       );
+	),
+	[STMT_REMOVE_CHANGES] = SQL(
+		DELETE FROM changes
+		 WHERE commit_id IN (
+		       SELECT commit_id
+		         FROM commits
+		        WHERE repository_id = ?1
+		       );
+	),
+	[STMT_REMOVE_COMMITS] = SQL(
+		DELETE FROM commits
+		 WHERE repository_id = ?1;
+	),
 	[STMT_DELETE_REPOSITORY] = SQL(
 		DELETE FROM repositories
-		 WHERE repository_name = ?1;
+		 WHERE repository_id = ?1;
 	),
 	[STMT_LIST_REPOSITORIES] = SQL(
 		SELECT repository_name
@@ -789,7 +817,7 @@ print_usage(FILE *stream, const char *prog)
 	    "\t-c            Check repository consistency (not implemented)\n"
 	    "\t-f            Fix missing objects (not implemented)\n"
 	    "\t-s            Show repository status\n"
-	    "\t-r            Remove a repository (not implemented)\n"
+	    "\t-r            Remove NAME from the index\n"
 	    "\t-l            List registered repositories (no NAME)\n"
 	    "\t-v            Show the linked Git version\n"
 	    "\n"
@@ -947,6 +975,40 @@ out:
 	free(name);
 	free(gitdir);
 	free(path);
+}
+
+void
+run_remove(const char *name)
+{
+	const int deletes[] = {
+	    STMT_REMOVE_REFS,
+	    STMT_REMOVE_ANCESTORS,	 STMT_REMOVE_CHANGES,
+	    STMT_REMOVE_COMMITS, STMT_DELETE_REPOSITORY,
+	};
+
+	db_exec("BEGIN IMMEDIATE");
+	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
+	sqlite3_reset(stmt);
+	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
+	if (db_step(stmt) != SQLITE_ROW)
+		err("repository not found: %s", name);
+	int64_t id = sqlite3_column_int64(stmt, 0);
+	sqlite3_reset(stmt);
+
+	// Keep paths: it is a shared dictionary.
+	uint64_t removed = 0;
+	for (size_t i = 0; i < ARRAY_SIZE(deletes); i++) {
+		stmt = stmts[deletes[i]];
+		sqlite3_reset(stmt);
+		sqlite3_bind_int64(stmt, 1, id);
+		db_step(stmt);
+		removed += sqlite3_changes64(conn);
+	}
+	db_exec("COMMIT");
+	if (removed == 1) // only the registration row
+		print_field("removed", "%s", name);
+	else
+		print_field("removed", "%s (%" PRIu64 " rows)", name, removed);
 }
 
 static int64_t
@@ -1902,11 +1964,11 @@ main(int argc, char *const argv[])
 		name = argv[optind];
 	}
 
-	if (mode == MODE_CHECK || mode == MODE_FIXUP || mode == MODE_REMOVE)
+	if (mode == MODE_CHECK || mode == MODE_FIXUP)
 		err("mode not implemented yet");
 
 	show_progress = isatty(STDERR_FILENO);
-	if (mode == MODE_ADD || mode == MODE_SYNC)
+	if (mode == MODE_ADD || mode == MODE_SYNC || mode == MODE_REMOVE)
 		lock_database(database);
 	struct sync_sample start = {0}, end = {0};
 	if (mode == MODE_SYNC)
@@ -1919,6 +1981,9 @@ main(int argc, char *const argv[])
 		break;
 	case MODE_ADD:
 		run_add(path);
+		break;
+	case MODE_REMOVE:
+		run_remove(name);
 		break;
 	case MODE_STATUS:
 		run_status(name);
