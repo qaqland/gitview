@@ -831,7 +831,7 @@ enum Mode {
 	MODE_LIST = 1 << 4,   // -l
 };
 
-void
+static void
 run_list(void)
 {
 	sqlite3_stmt *stmt = stmts[STMT_LIST_REPOSITORIES];
@@ -914,7 +914,7 @@ determine_repository_name(const char *path)
 	return name;
 }
 
-void
+static void
 run_add(const char *arg)
 {
 	char *path = real_pathdup(arg, 0);
@@ -973,12 +973,11 @@ out:
 	free(path);
 }
 
-void
+static void
 run_remove(const char *name)
 {
 	const int deletes[] = {
-	    STMT_REMOVE_REFS,
-	    STMT_REMOVE_ANCESTORS,	 STMT_REMOVE_CHANGES,
+	    STMT_REMOVE_REFS,	 STMT_REMOVE_ANCESTORS,	 STMT_REMOVE_CHANGES,
 	    STMT_REMOVE_COMMITS, STMT_DELETE_REPOSITORY,
 	};
 
@@ -1739,7 +1738,7 @@ backfill_repository(int64_t repository_id, int64_t published_commit_id)
 	return path_total;
 }
 
-void
+static void
 run_sync(const char *name)
 {
 	struct phase phase;
@@ -1825,7 +1824,7 @@ run_sync(const char *name)
 	ref_snapshot_clear(&snapshot);
 }
 
-void
+static void
 run_status(const char *name)
 {
 	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
@@ -1880,7 +1879,7 @@ run_status(const char *name)
 			tags = count;
 			break;
 		default:
-			err("type not implemented yet");
+			err("unexpected ref_type: %d", ref_type);
 		}
 	}
 
