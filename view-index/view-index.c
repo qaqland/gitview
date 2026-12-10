@@ -28,6 +28,7 @@
 #include "strbuf.h"
 #include "strmap.h"
 #include "trace.h"
+#include "utf8.h"
 #include "version.h"
 
 static bool show_progress = false;
@@ -863,13 +864,29 @@ static char *
 determine_repository_name(const char *path)
 {
 	char *name = value_from_config("repo.name");
-	if (name && *name)
-		goto out;
-	free(name);
+	if (!name)
+		name = name_from_path(path);
+	if (!name || !*name)
+		err("repository name must not be empty");
 
-	name = name_from_path(path);
-out:
-	// TODO: validate the name
+	static const char *const reserved[] = {"-", ".", ".."};
+	for (size_t i = 0; i < ARRAY_SIZE(reserved); i++) {
+		if (!strcmp(name, reserved[i]))
+			err("reserved repository name: %s", name);
+	}
+	if (strchr(name, '/'))
+		err("repository name cannot contain '/'");
+
+	const char *p = name;
+	for (int count = 0; *p; count++) {
+		if (count == 32)
+			err("repository name exceeds 32 characters");
+		int width = utf8_width(&p, NULL); // advances by one code point
+		if (!p)
+			err("repository name is not valid UTF-8");
+		if (width < 0)
+			err("repository name contains a control character");
+	}
 	return name;
 }
 
@@ -896,8 +913,6 @@ run_add(const char *arg)
 	head = determine_repository_head();
 
 	name = determine_repository_name(path);
-	if (!name)
-		err("cannot determine repository name for: %s", path);
 
 	// 5. check if name already exists
 	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
@@ -924,6 +939,8 @@ run_add(const char *arg)
 	if (rc != SQLITE_DONE)
 		err("failed to add repository: %s", sqlite3_errmsg(conn));
 	test_phase(TEST_ADD);
+	print_field("added", "%s", name);
+	print_field("path", "%s", gitdir);
 
 out:
 	free(head);
