@@ -814,7 +814,6 @@ print_usage(FILE *stream, const char *prog)
 	    "\n"
 	    "\t-a PATH       Register a repository (no NAME; does not sync)\n"
 	    "\t-t DATABASE   SQLite database path (or VIEW_DATABASE)\n"
-	    "\t-c            Check repository consistency (not implemented)\n"
 	    "\t-s            Show repository status\n"
 	    "\t-r            Remove NAME from the index\n"
 	    "\t-l            List registered repositories (no NAME)\n"
@@ -827,7 +826,6 @@ print_usage(FILE *stream, const char *prog)
 enum Mode {
 	MODE_SYNC,   // default
 	MODE_ADD,    // -a PATH
-	MODE_CHECK,  // -c
 	MODE_STATUS, // -s
 	MODE_REMOVE, // -r
 	MODE_LIST,   // -l
@@ -1906,7 +1904,7 @@ main(int argc, char *const argv[])
 	int i = 0;
 	enum Mode mode = MODE_SYNC;
 
-	while ((i = getopt(argc, argv, "a:t:csrlhv")) != -1) {
+	while ((i = getopt(argc, argv, "a:t:srlhv")) != -1) {
 		switch (i) {
 		case 'a':
 			path = optarg;
@@ -1914,9 +1912,6 @@ main(int argc, char *const argv[])
 			break;
 		case 't':
 			database = optarg;
-			break;
-		case 'c':
-			mode = MODE_CHECK;
 			break;
 		case 's':
 			mode = MODE_STATUS;
@@ -1959,9 +1954,6 @@ main(int argc, char *const argv[])
 		name = argv[optind];
 	}
 
-	if (mode == MODE_CHECK)
-		err("mode not implemented yet");
-
 	show_progress = isatty(STDERR_FILENO);
 	if (mode == MODE_ADD || mode == MODE_SYNC || mode == MODE_REMOVE)
 		lock_database(database);
@@ -1985,9 +1977,6 @@ main(int argc, char *const argv[])
 		break;
 	case MODE_SYNC:
 		run_sync(name);
-		break;
-	default:
-		err("mode not implemented yet");
 		break;
 	}
 	test_finish();
