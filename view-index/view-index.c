@@ -824,11 +824,11 @@ print_usage(FILE *stream, const char *prog)
 }
 
 enum Mode {
-	MODE_SYNC,   // default
-	MODE_ADD,    // -a PATH
-	MODE_STATUS, // -s
-	MODE_REMOVE, // -r
-	MODE_LIST,   // -l
+	MODE_SYNC = 1 << 0,   // default, no option
+	MODE_ADD = 1 << 1,    // -a PATH
+	MODE_STATUS = 1 << 2, // -s NAME
+	MODE_REMOVE = 1 << 3, // -r NAME
+	MODE_LIST = 1 << 4,   // -l
 };
 
 void
@@ -1902,25 +1902,25 @@ main(int argc, char *const argv[])
 	const char *name = NULL;
 	const char *database = NULL;
 	int i = 0;
-	enum Mode mode = MODE_SYNC;
+	unsigned mode = 0;
 
 	while ((i = getopt(argc, argv, "a:t:srlhv")) != -1) {
 		switch (i) {
 		case 'a':
 			path = optarg;
-			mode = MODE_ADD;
+			mode |= MODE_ADD;
 			break;
 		case 't':
 			database = optarg;
 			break;
 		case 's':
-			mode = MODE_STATUS;
+			mode |= MODE_STATUS;
 			break;
 		case 'r':
-			mode = MODE_REMOVE;
+			mode |= MODE_REMOVE;
 			break;
 		case 'l':
-			mode = MODE_LIST;
+			mode |= MODE_LIST;
 			break;
 		case 'v':
 			printf("libgit.a: %s\n", git_version_string);
@@ -1934,20 +1934,20 @@ main(int argc, char *const argv[])
 		}
 	}
 
+	if (mode & (mode - 1))
+		err("only one mode option may be given");
+	if (!mode)
+		mode = MODE_SYNC;
+
 	if (database == NULL) {
 		database = getenv("VIEW_DATABASE");
 	}
 	if (database == NULL)
 		err("database path not specified");
 
-	if (mode == MODE_ADD) {
-		if (path == NULL)
-			err("-a requires PATH");
+	if (mode & (MODE_ADD | MODE_LIST)) {
 		if (argv[optind] != NULL)
-			err("-a does not take NAME");
-	} else if (mode == MODE_LIST) {
-		if (argv[optind] != NULL)
-			err("-l does not take arguments");
+			err("-a and -l do not take NAME");
 	} else {
 		if (argv[optind] == NULL || argv[optind + 1] != NULL)
 			err("exactly one NAME required");
@@ -1955,10 +1955,11 @@ main(int argc, char *const argv[])
 	}
 
 	show_progress = isatty(STDERR_FILENO);
-	if (mode == MODE_ADD || mode == MODE_SYNC || mode == MODE_REMOVE)
+	bool writer = mode & (MODE_SYNC | MODE_ADD | MODE_REMOVE);
+	if (writer)
 		lock_database(database);
 	struct sync_sample start = {0}, end = {0};
-	if (mode == MODE_SYNC)
+	if (mode & MODE_SYNC)
 		start = sample_sync(database);
 	conn = db_open(database);
 
@@ -1982,11 +1983,11 @@ main(int argc, char *const argv[])
 	test_finish();
 
 	db_close();
-	if (mode == MODE_SYNC)
+	if (mode & MODE_SYNC)
 		end = sample_sync(database);
 	unlock_database();
 
-	if (mode == MODE_SYNC) {
+	if (mode & MODE_SYNC) {
 		uint64_t total = end.wall - start.wall;
 		uint64_t cpu = end.cpu - start.cpu;
 		off_t delta = end.db_size - start.db_size;
