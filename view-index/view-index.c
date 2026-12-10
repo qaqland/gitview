@@ -2,10 +2,14 @@
 #include "git-compat-util.h"
 
 #include <inttypes.h>
+#include <math.h>
 #include <sqlite3.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/file.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "abspath.h"
@@ -26,16 +30,45 @@
 #include "trace.h"
 #include "version.h"
 
-static bool debug = false;
 static bool show_progress = false;
+static time_t process_started_time;
 
-#define dbg(FMT, ...)                                                          \
-	do {                                                                   \
-		if (debug) {                                                   \
-			fprintf(stderr, "[debug] %-4d " FMT "\n",              \
-				__LINE__ __VA_OPT__(, ) __VA_ARGS__);          \
-		}                                                              \
-	} while (0)
+static double
+seconds(uint64_t ns)
+{
+	return (double)ns / 1000000000.0;
+}
+
+// A first sync of benchmarks/git.git (86479 commits):
+//
+//	 started   : 2026-12-10 15:19:40 +0800
+//	 name      : git
+//	 path      : .../benchmarks/git.git
+//	 refs      : 1027, done, 0.02s.
+//	 walk      : 86479, done, 9.82s.
+//	 bf.load   : 86479, done, 0.06s.
+//	 bf.depths : 100% (86479/86479), done, 1.77s.
+//	 bf.list   : 8168, done, 0.05s.
+//	 bf.paths  : 100% (8168/8168), done, 1.30s.
+//	 publish   : done, 0.00s.
+//	 indexed   : 86479 new commits, 8168 paths backfilled, 1027 refs
+//	 database  : 45.8M (+45.7M), 205.2M written
+//	 usage     : sync 13.05s, cpu 12.86s, off-cpu 0.19s, peak 462.4M
+#define LABEL_WIDTH 10
+#define LABEL_FORMAT " %-*.*s"
+#define LABEL_ARGS(label) LABEL_WIDTH, (LABEL_WIDTH - 1), (label)
+
+__attribute__((format(printf, 2, 3))) static void
+print_field(const char *label, const char *fmt, ...)
+{
+	struct strbuf value = STRBUF_INIT;
+	va_list ap;
+	va_start(ap, fmt);
+	strbuf_vaddf(&value, fmt, ap);
+	va_end(ap);
+	fprintf(stderr, LABEL_FORMAT ": %s\n", LABEL_ARGS(label), value.buf);
+	strbuf_release(&value);
+}
 
 #define err(FMT, ...)                                                          \
 	do {                                                                   \
@@ -44,14 +77,116 @@ static bool show_progress = false;
 		exit(EXIT_FAILURE);                                            \
 	} while (0)
 
-// avoid clashing with git's start_progress().
-static struct progress *
-progress_start(const char *msg, uint64_t total)
+static off_t
+file_size(const char *path)
 {
-	return show_progress
-		   ? start_delayed_progress(the_repository, msg, total)
-		   : NULL;
+	struct stat st;
+	return stat(path, &st) == 0 ? st.st_size : 0;
 }
+
+struct sync_sample {
+	uint64_t wall;
+	off_t db_size;	   // main database file only, excluding the WAL
+	uint64_t cpu;	   // user + system, nanoseconds
+	uint64_t peak_rss; // bytes, never decreases
+	uint64_t written;  // bytes sent to storage
+};
+
+static struct sync_sample
+sample_sync(const char *database)
+{
+	struct sync_sample sample = {.wall = getnanotime()};
+
+	struct timespec ts;
+	if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) == 0)
+		sample.cpu = (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+
+	struct rusage ru;
+	if (getrusage(RUSAGE_SELF, &ru) == 0) {
+		// Linux reports peak RSS in KiB and output in 512-byte blocks.
+		sample.peak_rss = (uint64_t)ru.ru_maxrss * 1024;
+		sample.written = (uint64_t)ru.ru_oublock * 512;
+	}
+	sample.db_size = file_size(database);
+	return sample;
+}
+
+static void
+add_size(struct strbuf *sb, double bytes, bool show_sign)
+{
+	const char units[] = "KMGT";
+	double value = bytes / 1024;
+	size_t i = 0;
+	while (units[i + 1] != '\0' && fabs(value) >= 1024) {
+		value /= 1024;
+		i++;
+	}
+	int precision = i == 0 ? 0 : 1;
+	strbuf_addf(sb, show_sign ? "%+.*f%c" : "%.*f%c", precision, value,
+		    units[i]);
+}
+
+// One step of a run, printed as one line when it ends.
+struct phase {
+	char title[1 + LABEL_WIDTH + 1]; // indent + padded label + NUL
+	bool counted;
+	struct progress *progress;
+	uint64_t total; // 0: no percentage
+	uint64_t count;
+	uint64_t wall_start;
+};
+
+static void
+phase_begin(struct phase *p, const char *name, bool counted, uint64_t total)
+{
+	memset(p, 0, sizeof(*p));
+	p->counted = counted;
+	p->total = total;
+	snprintf(p->title, sizeof(p->title), LABEL_FORMAT, LABEL_ARGS(name));
+
+	if (show_progress && counted) {
+		p->progress = start_progress(the_repository, p->title, total);
+		display_progress(p->progress, 0);
+	}
+
+	p->wall_start = getnanotime();
+}
+
+static void
+phase_update(struct phase *p, uint64_t count)
+{
+	p->count = count;
+	display_progress(p->progress, count);
+}
+
+static void
+phase_end(struct phase *p)
+{
+	char done[64];
+	snprintf(done, sizeof(done), "done, %.2fs",
+		 seconds(getnanotime() - p->wall_start));
+	if (p->progress) {
+		stop_progress_msg(&p->progress, done);
+		return;
+	}
+
+	fprintf(stderr, "%s: ", p->title);
+
+	// 100% (8168/8168), done, 1.19s.
+	if (p->counted && p->total)
+		fprintf(stderr, "%3u%% (%" PRIu64 "/%" PRIu64 "), ",
+			(unsigned)(p->count * 100 / p->total), p->count,
+			p->total);
+	// 86479, done, 9.71s.
+	else if (p->counted)
+		fprintf(stderr, "%" PRIu64 ", ", p->count);
+
+	// done, 0.00s. (no counters)
+	fprintf(stderr, "%s.\n", done);
+}
+
+// "indexed" line of the sync summary.
+static struct strbuf summary = STRBUF_INIT;
 
 char *
 gitdir_from_path(const char *path)
@@ -502,14 +637,10 @@ db_open(const char *path)
 {
 	sqlite3 *db = NULL;
 
-	dbg("opening database: %s", path);
-
 	int rc = sqlite3_open_v2(
 	    path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
 	if (rc != SQLITE_OK)
 		err("cannot open database '%s': %s", path, sqlite3_errmsg(db));
-
-	dbg("database opened, initializing schema");
 
 	// Before test_init: this would replace its WAL hook.
 	sqlite3_wal_autocheckpoint(db, DB_WAL_AUTOCHECKPOINT);
@@ -525,8 +656,6 @@ db_open(const char *path)
 		err("cannot initialize database '%s': %s", path,
 		    errmsg ? errmsg : sqlite3_errmsg(db));
 
-	dbg("schema initialized, preparing %d statements", STMT_COUNT);
-
 	for (int i = 0; i < STMT_COUNT; i++) {
 		rc = sqlite3_prepare_v2(db, texts[i], -1, &stmts[i], NULL);
 		if (rc != SQLITE_OK)
@@ -534,17 +663,14 @@ db_open(const char *path)
 			    sqlite3_errmsg(db));
 	}
 
-	dbg("database ready");
 	return db;
 }
 
 static void
 db_close(void)
 {
-	if (conn == NULL) {
-		dbg("database already closed");
+	if (conn == NULL)
 		return;
-	}
 
 	for (int i = 0; i < STMT_COUNT; i++) {
 		sqlite3_finalize(stmts[i]);
@@ -554,13 +680,12 @@ db_close(void)
 	// make this return SQLITE_BUSY; the next sync tries again.
 	int rc = sqlite3_wal_checkpoint_v2(
 	    conn, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
-	if (rc != SQLITE_OK)
-		dbg("wal checkpoint skipped: %s", sqlite3_errmsg(conn));
+	if (rc != SQLITE_OK && rc != SQLITE_BUSY)
+		fprintf(stderr, "warning: WAL checkpoint failed: %s\n",
+			sqlite3_errmsg(conn));
 
 	sqlite3_close(conn);
 	conn = NULL;
-
-	dbg("database closed");
 }
 
 static void
@@ -629,13 +754,14 @@ lock_database(const char *database)
 	if (flock(lock_fd, LOCK_EX | LOCK_NB) < 0) {
 		if (errno != EWOULDBLOCK)
 			err("cannot lock '%s': %s", path.buf, strerror(errno));
+		struct phase phase;
+		phase_begin(&phase, "lock", false, 0);
 		fprintf(stderr, "waiting for another view-index (%s)\n",
 			path.buf);
 		if (flock(lock_fd, LOCK_EX) < 0)
 			err("cannot lock '%s': %s", path.buf, strerror(errno));
+		phase_end(&phase);
 	}
-
-	dbg("locked %s", path.buf);
 	strbuf_release(&path);
 }
 
@@ -664,7 +790,6 @@ print_usage(FILE *stream, const char *prog)
 	    "\t-s            Show repository status\n"
 	    "\t-r            Remove a repository (not implemented)\n"
 	    "\t-l            List registered repositories (no NAME)\n"
-	    "\t-d            Enable debug output (disables live progress)\n"
 	    "\t-v            Show the linked Git version\n"
 	    "\n"
 	    "Without a mode option, sync the repository named NAME.\n",
@@ -727,10 +852,8 @@ determine_repository_head(void)
 	if (!refs_read_symbolic_ref(refs, "HEAD", &head_ref) &&
 	    skip_prefix(head_ref.buf, "refs/heads/", &branch))
 		head = xstrdup(branch);
-	if (head)
-		dbg("repository head from HEAD: %s", head);
 	else
-		dbg("no repository head: HEAD is not on a branch");
+		warning("no repository head: HEAD is not on a branch");
 
 	strbuf_release(&head_ref);
 	return head;
@@ -739,17 +862,14 @@ determine_repository_head(void)
 static char *
 determine_repository_name(const char *path)
 {
-	char *name = NULL;
-
-	name = value_from_config("repo.name");
-	if (name && *name) {
-		dbg("repository name from config: %s", name);
-		return name;
-	}
+	char *name = value_from_config("repo.name");
+	if (name && *name)
+		goto out;
 	free(name);
 
 	name = name_from_path(path);
-	dbg("repository name from path: %s", name ? name : "(none)");
+out:
+	// TODO: validate the name
 	return name;
 }
 
@@ -919,7 +1039,6 @@ insert_changes_for_commit(int64_t commit_id, int64_t repository_id,
 			  struct commit *commit)
 {
 	struct diff_options opt;
-
 	repo_diff_setup(the_repository, &opt);
 	opt.flags.recursive = 1;
 	opt.detect_rename = 0;
@@ -983,17 +1102,12 @@ cleanup:
 	diff_flush(&opt);
 }
 
-struct sync_progress {
-	int64_t repository_id;
-	struct progress *display;
-	uint64_t commit_count;
-	int64_t last_commit_id; // the largest: commit_id only grows
-};
-
-static void
+// Returns the last commit_id inserted, or 0 if none: commit_id only grows.
+static int64_t
 walk_commit_history(int64_t repository_id, struct commit *commit,
-		    struct sync_progress *progress)
+		    struct phase *phase)
 {
+	int64_t last_commit_id = 0;
 	struct commit_list *stack = NULL;
 	commit_list_insert(commit, &stack);
 
@@ -1016,14 +1130,15 @@ walk_commit_history(int64_t repository_id, struct commit *commit,
 		int64_t commit_id =
 		    insert_commit(repository_id, hash, parent_hash);
 		insert_changes_for_commit(commit_id, repository_id, c);
-		progress->last_commit_id = commit_id;
-		display_progress(progress->display, ++progress->commit_count);
+		last_commit_id = commit_id;
+		phase_update(phase, phase->count + 1);
 
 		// Walk up through *all* parents.
 		for (struct commit_list *p = c->parents; p; p = p->next)
 			commit_list_insert(p->item, &stack);
 	}
 	db_batch_flush();
+	return last_commit_id;
 }
 
 enum ref_type {
@@ -1044,10 +1159,16 @@ struct ref_snapshot {
 	size_t alloc;
 };
 
+struct ref_collection {
+	struct ref_snapshot *snapshot;
+	struct phase *phase;
+};
+
 static int
 collect_ref(const struct reference *ref, void *cb_data)
 {
-	struct ref_snapshot *snapshot = cb_data;
+	struct ref_collection *collection = cb_data;
+	struct ref_snapshot *snapshot = collection->snapshot;
 
 	enum ref_type type;
 	if (starts_with(ref->name, "refs/heads/"))
@@ -1069,6 +1190,7 @@ collect_ref(const struct reference *ref, void *cb_data)
 	entry->name = xstrdup(ref->name);
 	entry->date = commit->date;
 	entry->type = type;
+	phase_update(collection->phase, snapshot->nr);
 	return 0;
 }
 
@@ -1152,8 +1274,8 @@ discard_unpublished(int64_t repository_id, int64_t published_commit_id)
 	    STMT_DISCARD_COMMITS, // last: the others select from it
 	};
 
-	int discarded = 0;
-
+	uint64_t discarded = 0;
+	uint64_t start = getnanotime();
 	db_exec("BEGIN IMMEDIATE");
 	for (size_t i = 0; i < ARRAY_SIZE(discard); i++) {
 		sqlite3_stmt *stmt = stmts[discard[i]];
@@ -1163,11 +1285,13 @@ discard_unpublished(int64_t repository_id, int64_t published_commit_id)
 		if (sqlite3_step(stmt) != SQLITE_DONE)
 			err("failed to discard unpublished rows: %s",
 			    sqlite3_errmsg(conn));
-		discarded += sqlite3_changes(conn);
+		discarded += sqlite3_changes64(conn);
 	}
 	db_exec("COMMIT");
-
-	dbg("discarded %d unpublished rows", discarded);
+	// Report recovery only when there was something to discard.
+	if (discarded)
+		print_field("discard", "%" PRIu64 ", done, %.2fs.", discarded,
+			    seconds(getnanotime() - start));
 }
 
 struct idmap {
@@ -1273,12 +1397,12 @@ update_first_depth(int64_t commit_id, uint32_t depth)
 }
 
 static void
-backfill_first_depths(struct backfill_index *idx, struct progress *progress)
+backfill_first_depths(struct backfill_index *idx, struct phase *phase)
 {
 	struct local_index_stack trail = {0};
 
 	for (uint32_t i = 0; i < idx->num_commits; i++) {
-		display_progress(progress, i);
+		phase_update(phase, i);
 
 		uint32_t curr = i;
 		uint32_t depth;
@@ -1311,12 +1435,12 @@ backfill_first_depths(struct backfill_index *idx, struct progress *progress)
 	}
 
 	db_batch_flush();
-	display_progress(progress, idx->num_commits);
+	phase_update(phase, idx->num_commits);
 	free(trail.items);
 }
 
 static struct backfill_index *
-build_backfill_index(int64_t repository_id)
+build_backfill_index(int64_t repository_id, struct phase *phase)
 {
 	struct backfill_index *idx = xcalloc(1, sizeof(*idx));
 	struct backfill_index *result = NULL;
@@ -1349,6 +1473,7 @@ build_backfill_index(int64_t repository_id)
 			idx->first_depth[num] = sqlite3_column_int64(stmt, 2);
 
 		num++;
+		phase_update(phase, num);
 
 		if (num == UINT32_MAX)
 			err("backfill index reached UINT32_MAX commits");
@@ -1477,25 +1602,26 @@ backfill_one_path(int64_t path_id, int64_t repository_id,
 static uint64_t
 backfill_repository(int64_t repository_id, int64_t published_commit_id)
 {
-	dbg("backfilling repository %" PRId64, repository_id);
+	uint64_t path_total = 0;
+	struct phase phase;
 
-	if (show_progress)
-		fprintf(stderr, "preparing backfill index...\n");
-	struct backfill_index *idx = build_backfill_index(repository_id);
+	phase_begin(&phase, "bf.load", true, 0);
+	struct backfill_index *idx =
+	    build_backfill_index(repository_id, &phase);
+	phase_end(&phase);
 	if (!idx)
 		return 0;
 
-	struct progress *depths =
-	    progress_start("computing first-parent depths", idx->num_commits);
-
-	backfill_first_depths(idx, depths);
-	stop_progress_msg(&depths, "done");
+	phase_begin(&phase, "bf.depths", true, idx->num_commits);
+	backfill_first_depths(idx, &phase);
+	phase_end(&phase);
 	test_phase(TEST_BACKFILL);
 
 	// List paths with at least one unfilled change in this repository.
 	// Read them all first: an open cursor would pin the WAL (db_step).
 	int64_t *path_ids = NULL;
-	size_t path_total = 0, path_ids_alloc = 0;
+	size_t path_ids_alloc = 0;
+	phase_begin(&phase, "bf.list", true, 0);
 	sqlite3_stmt *list_paths = stmts[STMT_BACKFILL_LIST_PATHS];
 	sqlite3_reset(list_paths);
 	sqlite3_bind_int64(list_paths, 1, repository_id);
@@ -1503,16 +1629,16 @@ backfill_repository(int64_t repository_id, int64_t published_commit_id)
 	while (db_step(list_paths) == SQLITE_ROW) {
 		ALLOC_GROW(path_ids, path_total + 1, path_ids_alloc);
 		path_ids[path_total++] = sqlite3_column_int64(list_paths, 0);
+		phase_update(&phase, path_total);
 	}
+	phase_end(&phase);
 	if (!path_total) {
 		free(path_ids);
 		backfill_index_free(idx);
 		return 0;
 	}
 
-	struct progress *paths =
-	    progress_start("backfilling paths", path_total);
-	display_progress(paths, 0);
+	phase_begin(&phase, "bf.paths", true, path_total);
 
 	size_t bitmap_size = (idx->num_commits + 7) / 8;
 	struct backfill_buf buf = {
@@ -1526,24 +1652,23 @@ backfill_repository(int64_t repository_id, int64_t published_commit_id)
 	for (size_t i = 0; i < path_total; i++) {
 		backfill_one_path(path_ids[i], repository_id,
 				  published_commit_id, idx, &buf);
-		display_progress(paths, i + 1);
+		phase_update(&phase, i + 1);
 	}
 	db_batch_flush();
-	stop_progress_msg(&paths, "done");
+	phase_end(&phase);
 
 	free(path_ids);
 	free(buf.pending);
 	free(buf.bitmap);
 	backfill_index_free(idx);
-
-	dbg("backfill done for repository %" PRId64, repository_id);
 	return path_total;
 }
 
 void
 run_sync(const char *name)
 {
-	uint64_t started_at = getnanotime();
+	struct phase phase;
+
 	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
 	sqlite3_reset(stmt);
 	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
@@ -1557,6 +1682,14 @@ run_sync(const char *name)
 	int64_t published_commit_id = sqlite3_column_int64(stmt, 2); // NULL: 0
 	sqlite3_reset(stmt);
 
+	char started[64];
+	struct tm tm; // local time
+	strftime(started, sizeof(started), "%Y-%m-%d %H:%M:%S %z",
+		 localtime_r(&process_started_time, &tm));
+	print_field("started", "%s", started);
+	print_field("name", "%s", name);
+	print_field("path", "%s", gitdir);
+
 	discard_unpublished(repository_id, published_commit_id);
 
 	if (repo_init(the_repository, gitdir, NULL) < 0)
@@ -1569,44 +1702,51 @@ run_sync(const char *name)
 	// Initialize on-demand cache for path lookups.
 	strmap_init(&path_map);
 
-	dbg("syncing repository %" PRId64 ": %s", repository_id, gitdir);
-
+	phase_begin(&phase, "refs", true, 0);
 	time_t synced_at = time(NULL);
 	struct ref_snapshot snapshot = {0};
+	struct ref_collection collection = {
+	    .snapshot = &snapshot,
+	    .phase = &phase,
+	};
 	refs_for_each_ref(get_main_ref_store(the_repository), collect_ref,
-			  &snapshot);
+			  &collection);
+	phase_end(&phase);
 
 	// Walk each ref's history, inserting commits and changes as we go
-	struct sync_progress progress = {
-	    .repository_id = repository_id,
-	    .display = progress_start("indexing new commits", 0),
-	};
-	display_progress(progress.display, 0);
+	phase_begin(&phase, "walk", true, 0);
+	int64_t last_commit_id = 0;
 	for (size_t i = 0; i < snapshot.nr; i++) {
 		struct commit *commit =
 		    lookup_commit(the_repository, &snapshot.items[i].oid);
-		walk_commit_history(repository_id, commit, &progress);
+		int64_t last =
+		    walk_commit_history(repository_id, commit, &phase);
+		if (last)
+			last_commit_id = last; // later walks insert larger ids
 	}
-	stop_progress_msg(&progress.display, "done");
+	uint64_t new_commits = phase.count;
+	phase_end(&phase);
 
 	strmap_clear(&path_map, 0);
 	free(gitdir);
 	repo_clear(the_repository);
 
 	uint64_t paths_backfilled = 0;
-	if (progress.last_commit_id) {
+	if (last_commit_id) {
 		test_phase(TEST_WALK);
 		paths_backfilled =
 		    backfill_repository(repository_id, published_commit_id);
-		published_commit_id = progress.last_commit_id;
+		published_commit_id = last_commit_id;
 	}
-	publish_refs(repository_id, &snapshot, published_commit_id, synced_at);
 
-	fprintf(stderr,
-		"%s: %" PRIu64 " new commits, %zu refs scanned, "
-		"%" PRIu64 " paths backfilled - %.2fs\n",
-		name, progress.commit_count, snapshot.nr, paths_backfilled,
-		(double)(getnanotime() - started_at) / 1000000000.0);
+	phase_begin(&phase, "publish", false, 0);
+	publish_refs(repository_id, &snapshot, published_commit_id, synced_at);
+	phase_end(&phase);
+
+	strbuf_addf(&summary,
+		    "%" PRIu64 " new commits, %" PRIu64
+		    " paths backfilled, %zu refs",
+		    new_commits, paths_backfilled, snapshot.nr);
 	ref_snapshot_clear(&snapshot);
 }
 
@@ -1682,13 +1822,14 @@ run_status(const char *name)
 int
 main(int argc, char *const argv[])
 {
+	process_started_time = time(NULL);
 	const char *path = NULL;
 	const char *name = NULL;
 	const char *database = NULL;
 	int i = 0;
 	enum Mode mode = MODE_SYNC;
 
-	while ((i = getopt(argc, argv, "a:t:cfsrldhv")) != -1) {
+	while ((i = getopt(argc, argv, "a:t:cfsrlhv")) != -1) {
 		switch (i) {
 		case 'a':
 			path = optarg;
@@ -1711,9 +1852,6 @@ main(int argc, char *const argv[])
 			break;
 		case 'l':
 			mode = MODE_LIST;
-			break;
-		case 'd':
-			debug = true;
 			break;
 		case 'v':
 			printf("libgit.a: %s\n", git_version_string);
@@ -1750,9 +1888,12 @@ main(int argc, char *const argv[])
 	if (mode == MODE_CHECK || mode == MODE_FIXUP || mode == MODE_REMOVE)
 		err("mode not implemented yet");
 
-	show_progress = isatty(STDERR_FILENO) && !debug;
+	show_progress = isatty(STDERR_FILENO);
 	if (mode == MODE_ADD || mode == MODE_SYNC)
 		lock_database(database);
+	struct sync_sample start = {0}, end = {0};
+	if (mode == MODE_SYNC)
+		start = sample_sync(database);
 	conn = db_open(database);
 
 	switch (mode) {
@@ -1775,6 +1916,36 @@ main(int argc, char *const argv[])
 	test_finish();
 
 	db_close();
+	if (mode == MODE_SYNC)
+		end = sample_sync(database);
 	unlock_database();
+
+	if (mode == MODE_SYNC) {
+		uint64_t total = end.wall - start.wall;
+		uint64_t cpu = end.cpu - start.cpu;
+		off_t delta = end.db_size - start.db_size;
+
+		struct strbuf db = STRBUF_INIT;
+		add_size(&db, end.db_size, false);
+		strbuf_addstr(&db, " (");
+		add_size(&db, delta, true);
+		strbuf_addstr(&db, "), ");
+		add_size(&db, end.written - start.written, false);
+		strbuf_addstr(&db, " written");
+
+		struct strbuf peak = STRBUF_INIT;
+		add_size(&peak, end.peak_rss, false);
+
+		print_field("indexed", "%s", summary.buf);
+		print_field("database", "%s", db.buf);
+		// Off-CPU includes both I/O and scheduler delays.
+		uint64_t off_cpu = total > cpu ? total - cpu : 0;
+		print_field(
+		    "usage", "sync %.2fs, cpu %.2fs, off-cpu %.2fs, peak %s",
+		    seconds(total), seconds(cpu), seconds(off_cpu), peak.buf);
+		strbuf_release(&db);
+		strbuf_release(&peak);
+		strbuf_release(&summary);
+	}
 	return 0;
 }
