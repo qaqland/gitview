@@ -670,6 +670,7 @@ db_open(const char *path)
 	    path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
 	if (rc != SQLITE_OK)
 		err("cannot open database '%s': %s", path, sqlite3_errmsg(db));
+	sqlite3_busy_timeout(db, 5000);
 
 	// Before test_init: this would replace its WAL hook.
 	sqlite3_wal_autocheckpoint(db, DB_WAL_AUTOCHECKPOINT);
@@ -696,6 +697,16 @@ db_open(const char *path)
 }
 
 static void
+db_checkpoint(void)
+{
+	int rc = sqlite3_wal_checkpoint_v2(
+	    conn, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
+	if (rc != SQLITE_OK && rc != SQLITE_BUSY)
+		fprintf(stderr, "warning: WAL checkpoint failed: %s\n",
+			sqlite3_errmsg(conn));
+}
+
+static void
 db_close(void)
 {
 	if (conn == NULL)
@@ -704,14 +715,6 @@ db_close(void)
 	for (int i = 0; i < STMT_COUNT; i++) {
 		sqlite3_finalize(stmts[i]);
 	}
-
-	// Copy the WAL back and truncate it. Readers that are still active
-	// make this return SQLITE_BUSY; the next sync tries again.
-	int rc = sqlite3_wal_checkpoint_v2(
-	    conn, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
-	if (rc != SQLITE_OK && rc != SQLITE_BUSY)
-		fprintf(stderr, "warning: WAL checkpoint failed: %s\n",
-			sqlite3_errmsg(conn));
 
 	sqlite3_close(conn);
 	conn = NULL;
@@ -1980,7 +1983,8 @@ main(int argc, char *const argv[])
 		break;
 	}
 	test_finish();
-
+	if (writer)
+		db_checkpoint();
 	db_close();
 	if (mode & MODE_SYNC)
 		end = sample_sync(database);
