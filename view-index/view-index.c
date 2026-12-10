@@ -815,7 +815,6 @@ print_usage(FILE *stream, const char *prog)
 	    "\t-a PATH       Register a repository (no NAME; does not sync)\n"
 	    "\t-t DATABASE   SQLite database path (or VIEW_DATABASE)\n"
 	    "\t-c            Check repository consistency (not implemented)\n"
-	    "\t-f            Fix missing objects (not implemented)\n"
 	    "\t-s            Show repository status\n"
 	    "\t-r            Remove NAME from the index\n"
 	    "\t-l            List registered repositories (no NAME)\n"
@@ -829,7 +828,6 @@ enum Mode {
 	MODE_SYNC,   // default
 	MODE_ADD,    // -a PATH
 	MODE_CHECK,  // -c
-	MODE_FIXUP,  // -f
 	MODE_STATUS, // -s
 	MODE_REMOVE, // -r
 	MODE_LIST,   // -l
@@ -1908,7 +1906,7 @@ main(int argc, char *const argv[])
 	int i = 0;
 	enum Mode mode = MODE_SYNC;
 
-	while ((i = getopt(argc, argv, "a:t:cfsrlhv")) != -1) {
+	while ((i = getopt(argc, argv, "a:t:csrlhv")) != -1) {
 		switch (i) {
 		case 'a':
 			path = optarg;
@@ -1919,9 +1917,6 @@ main(int argc, char *const argv[])
 			break;
 		case 'c':
 			mode = MODE_CHECK;
-			break;
-		case 'f':
-			mode = MODE_FIXUP;
 			break;
 		case 's':
 			mode = MODE_STATUS;
@@ -1964,7 +1959,7 @@ main(int argc, char *const argv[])
 		name = argv[optind];
 	}
 
-	if (mode == MODE_CHECK || mode == MODE_FIXUP)
+	if (mode == MODE_CHECK)
 		err("mode not implemented yet");
 
 	show_progress = isatty(STDERR_FILENO);
