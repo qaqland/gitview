@@ -32,7 +32,6 @@
 #include "version.h"
 
 static bool show_progress = false;
-static time_t process_started_time;
 
 static double
 seconds(uint64_t ns)
@@ -185,9 +184,6 @@ phase_end(struct phase *p)
 	// done, 0.00s. (no counters)
 	fprintf(stderr, "%s.\n", done);
 }
-
-// "indexed" line of the sync summary.
-static struct strbuf summary = STRBUF_INIT;
 
 char *
 gitdir_from_path(const char *path)
@@ -1742,8 +1738,10 @@ backfill_repository(int64_t repository_id, int64_t published_commit_id)
 }
 
 static void
-run_sync(const char *name)
+run_sync(const char *database, const char *name)
 {
+	struct sync_sample start = sample_sync(database);
+	time_t started_at = time(NULL);
 	struct phase phase;
 
 	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
@@ -1762,7 +1760,7 @@ run_sync(const char *name)
 	char started[64];
 	struct tm tm; // local time
 	strftime(started, sizeof(started), "%Y-%m-%d %H:%M:%S %z",
-		 localtime_r(&process_started_time, &tm));
+		 localtime_r(&started_at, &tm));
 	print_field("started", "%s", started);
 	print_field("name", "%s", name);
 	print_field("path", "%s", gitdir);
@@ -1820,10 +1818,36 @@ run_sync(const char *name)
 	publish_refs(repository_id, &snapshot, published_commit_id, synced_at);
 	phase_end(&phase);
 
-	strbuf_addf(&summary,
+	db_checkpoint();
+	struct sync_sample end = sample_sync(database);
+	uint64_t total = end.wall - start.wall;
+	uint64_t cpu = end.cpu - start.cpu;
+	off_t delta = end.db_size - start.db_size;
+
+	struct strbuf db = STRBUF_INIT;
+	add_size(&db, end.db_size, false);
+	strbuf_addstr(&db, " (");
+	add_size(&db, delta, true);
+	strbuf_addstr(&db, "), ");
+	add_size(&db, end.written - start.written, false);
+	strbuf_addstr(&db, " written");
+
+	struct strbuf peak = STRBUF_INIT;
+	add_size(&peak, end.peak_rss, false);
+
+	print_field("indexed",
 		    "%" PRIu64 " new commits, %" PRIu64
 		    " paths backfilled, %zu refs",
 		    new_commits, paths_backfilled, snapshot.nr);
+	print_field("database", "%s", db.buf);
+
+	// Off-CPU includes both I/O and scheduler delays.
+	uint64_t off_cpu = total > cpu ? total - cpu : 0;
+	print_field("usage", "sync %.2fs, cpu %.2fs, off-cpu %.2fs, peak %s",
+		    seconds(total), seconds(cpu), seconds(off_cpu), peak.buf);
+
+	strbuf_release(&db);
+	strbuf_release(&peak);
 	ref_snapshot_clear(&snapshot);
 }
 
@@ -1899,7 +1923,6 @@ run_status(const char *name)
 int
 main(int argc, char *const argv[])
 {
-	process_started_time = time(NULL);
 	const char *path = NULL;
 	const char *name = NULL;
 	const char *database = NULL;
@@ -1960,9 +1983,6 @@ main(int argc, char *const argv[])
 	bool writer = mode & (MODE_SYNC | MODE_ADD | MODE_REMOVE);
 	if (writer)
 		lock_database(database);
-	struct sync_sample start = {0}, end = {0};
-	if (mode & MODE_SYNC)
-		start = sample_sync(database);
 	conn = db_open(database);
 
 	switch (mode) {
@@ -1979,43 +1999,13 @@ main(int argc, char *const argv[])
 		run_status(name);
 		break;
 	case MODE_SYNC:
-		run_sync(name);
+		run_sync(database, name);
 		break;
 	}
 	test_finish();
 	if (writer)
 		db_checkpoint();
 	db_close();
-	if (mode & MODE_SYNC)
-		end = sample_sync(database);
 	unlock_database();
-
-	if (mode & MODE_SYNC) {
-		uint64_t total = end.wall - start.wall;
-		uint64_t cpu = end.cpu - start.cpu;
-		off_t delta = end.db_size - start.db_size;
-
-		struct strbuf db = STRBUF_INIT;
-		add_size(&db, end.db_size, false);
-		strbuf_addstr(&db, " (");
-		add_size(&db, delta, true);
-		strbuf_addstr(&db, "), ");
-		add_size(&db, end.written - start.written, false);
-		strbuf_addstr(&db, " written");
-
-		struct strbuf peak = STRBUF_INIT;
-		add_size(&peak, end.peak_rss, false);
-
-		print_field("indexed", "%s", summary.buf);
-		print_field("database", "%s", db.buf);
-		// Off-CPU includes both I/O and scheduler delays.
-		uint64_t off_cpu = total > cpu ? total - cpu : 0;
-		print_field(
-		    "usage", "sync %.2fs, cpu %.2fs, off-cpu %.2fs, peak %s",
-		    seconds(total), seconds(cpu), seconds(off_cpu), peak.buf);
-		strbuf_release(&db);
-		strbuf_release(&peak);
-		strbuf_release(&summary);
-	}
 	return 0;
 }
