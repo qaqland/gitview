@@ -1,0 +1,77 @@
+# GitView
+
+Blazing fast, read-only Git web interface powered by SQLite and Rust.
+
+- `view-index`: registers local repositories and syncs their history into SQLite.
+- `view-query`: the index query library, and a CLI for testing.
+- `view-webui`: serves that database as server-rendered HTML with no JavaScript.
+
+Try it at <https://view.qaq.land>. The live instance is much slower than its
+benchmark numbers: slow disk, AI crawlers, and an unoptimized `view-webui`.
+
+> [!NOTE]
+> `view-index` is essentially complete; `view-query` and `view-webui` are still
+> being implemented and optimized, so the site is a preview -- expect rough
+> edges, and expect it to get faster.
+
+## Features
+
+- **Fast** path history for files and directories
+- Deploys as two binaries and one SQLite file -- nothing else to run
+- Tree, blob, log, commit, diff, branch and tag views
+- Syntax highlighting, Markdown preview, raw files and patch downloads
+
+## Quick start
+
+Build the two binaries, then:
+
+```sh
+view-index -t /srv/gv/view.db -a /srv/git/x.git  # register once; repo name is x
+view-index -t /srv/gv/view.db -- x               # sync
+view-webui -t /srv/gv/view.db -b 127.0.0.1:3000  # serve
+```
+
+## Benchmark
+
+`aports`: 24,247 files, 269,144 commits (263,440 first-parent), 1.8 files
+changed per commit on average. Indexing takes 128 s and produces a 242 MB
+database, peaking at 880 MB RSS. A single query peaks at 3.3 MB. `(N)` is the
+number of first-parent commits that touched the path: the smaller it is, the
+further `git log` must walk to collect `-n 10`, which is why the speedup grows
+down the table.
+
+| path                              | `git log` | `view-query` | speedup |
+| --------------------------------- | --------- | ------------ | ------- |
+| `main/dpkg/` (109)                | 0.04 s    | 0.19 ms      | 210x    |
+| `community/xmake/APKBUILD` (20)   | 0.28 s    | 0.19 ms      | 1,500x  |
+| `community/wmenu/APKBUILD` (7)    | 0.42 s    | 0.19 ms      | 2,200x  |
+| `community/cargo-flamegraph/` (6) | 1.88 s    | 0.19 ms      | 9,900x  |
+| `main/bats-file/APKBUILD` (1)     | 0.27 s    | 0.18 ms      | 1,500x  |
+
+```
+$ git log --first-parent -n 10 --format=%H -- PATH   # best of 5, with bloom filters
+$ view-query -t view.db -T -R 200 -n 10 aports -- PATH   # p50
+```
+
+## Why it's fast
+
+A path log normally walks history and diffs trees on every request. GitView
+does that once, at index time: each `changes` row stores `last_commit_id`, a
+pointer to the previous commit on the first-parent chain that touched the same
+path. A log request follows those pointers -- one indexed lookup per commit.
+Nothing is diffed and no Git objects are read. The trade-off is a larger
+database and a sync after every push.
+
+## Limitations
+
+- Logs and diffs are first-parent only.
+- No authentication: put it behind a reverse proxy.
+- No smart HTTP, search, blame, issues or ref filtering.
+- No scheduler: trigger syncs from `post-receive` or a timer.
+- Only `refs/heads/*` and `refs/tags/*` are indexed.
+- Repository names are flat (no `/`), capped at 32 Unicode code points.
+
+## License
+
+`view-index` is GPL-2.0-only because it statically links Git's `libgit.a`.
+`view-webui` is AGPL-3.0-or-later. Everything else is MIT-licensed.
