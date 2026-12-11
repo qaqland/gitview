@@ -11,7 +11,6 @@ code and running the app, not by writing new test code.
 - `src/url.rs` — URL encoding helpers and route builders.
 - `src/page/` — one module per page, with matching `templates/*.html`.
 - `src/data/` — SQLite and git access behind ports in `src/data.rs`.
-- `docs/` — URL, UI, and UX design notes; update them when routes change.
 
 ## Conventions
 
