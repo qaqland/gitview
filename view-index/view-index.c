@@ -31,6 +31,10 @@
 #include "utf8.h"
 #include "version.h"
 
+#ifndef GITVIEW_VERSION
+#error "GITVIEW_VERSION is not defined; build with Meson"
+#endif
+
 static bool show_progress = false;
 
 static double
@@ -816,7 +820,7 @@ print_usage(FILE *stream, const char *prog)
 	    "\t-s            Show repository status\n"
 	    "\t-r            Remove NAME from the index\n"
 	    "\t-l            List registered repositories (no NAME)\n"
-	    "\t-v            Show the linked Git version\n"
+	    "\t-v            Show the version\n"
 	    "\n"
 	    "Without a mode option, sync the repository named NAME.\n",
 	    prog);
@@ -1948,7 +1952,8 @@ main(int argc, char *const argv[])
 			mode |= MODE_LIST;
 			break;
 		case 'v':
-			printf("libgit.a: %s\n", git_version_string);
+			printf("view-index %s (libgit.a %s)\n",
+			       GITVIEW_VERSION, git_version_string);
 			return 0;
 		case 'h':
 			print_usage(stdout, argv[0]);

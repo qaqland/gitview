@@ -2,7 +2,7 @@ project(
     'view-index',
     'c',
     meson_version: '>= 1.3.0',
-    version: '0.2',
+    version: files('../VERSION'),
     default_options: [
         'warning_level=3',
         'c_std=c23',
@@ -11,6 +11,11 @@ project(
         'b_lto=true',
     ],
     license: 'GPL-2.0-only',
+)
+
+add_project_arguments(
+    '-DGITVIEW_VERSION="@0@"'.format(meson.project_version()),
+    language: 'c',
 )
 
 root = meson.current_source_dir()

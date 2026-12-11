@@ -32,7 +32,7 @@ fn parse_args() -> Result<Option<Cli>> {
         return Ok(None);
     }
     if matches.opt_present("v") {
-        println!("view-webui {}", env!("CARGO_PKG_VERSION"));
+        println!("view-webui {}", app::VERSION);
         return Ok(None);
     }
     ensure!(matches.free.is_empty(), "unexpected argument\n{USAGE}");

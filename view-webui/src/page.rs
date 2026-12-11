@@ -151,7 +151,7 @@ pub fn render(
         generated: debug_timing::request_elapsed()
             .map(|elapsed| format!("{:.3}", elapsed.as_secs_f64()))
             .unwrap_or_default(),
-        version: env!("CARGO_PKG_VERSION"),
+        version: crate::VERSION,
     };
     let _timer = debug_timing::start("render.layout");
     page.render().map_err(AppError::internal)
@@ -220,7 +220,7 @@ pub fn weak_etag(
     commit_hash: &str,
     extra: Option<&str>,
 ) -> String {
-    let ver = env!("CARGO_PKG_VERSION");
+    let ver = crate::VERSION;
     let config_gen = state.config_generation();
     match extra {
         Some(extra) if !extra.is_empty() => {

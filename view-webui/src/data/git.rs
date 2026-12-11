@@ -501,7 +501,7 @@ impl GitPort for GitRepository {
                 out.push_str(&patch_text(&diff)?);
             }
 
-            let _ = writeln!(out, "-- \nGitView {}\n", env!("CARGO_PKG_VERSION"));
+            let _ = writeln!(out, "-- \nGitView {}\n", crate::VERSION);
             Ok(out)
         })
         .await

@@ -1,6 +1,5 @@
 [package]
 name = "view-webui"
-version = "0.0.1"
 edition = "2024"
 
 # Short internal name: the crate is never published, the binary name stays view-webui.
