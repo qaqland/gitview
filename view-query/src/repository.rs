@@ -87,6 +87,20 @@ pub fn head_time(
     Ok(head_ref(conn, repo, preferred)?.map(|(_, time)| time))
 }
 
+/// List all repositories together with each repository's [`head_time`] in a single query session.
+pub fn list_repositories_with_head_time<'a>(
+    conn: &Connection,
+    mut preferred: impl FnMut(&str) -> Option<&'a str>,
+) -> Result<Vec<(RepositoryRecord, Option<i64>)>> {
+    let repos = list_repositories(conn)?;
+    let mut rows = Vec::with_capacity(repos.len());
+    for repo in repos {
+        let time = head_time(conn, &repo, preferred(&repo.name))?;
+        rows.push((repo, time));
+    }
+    Ok(rows)
+}
+
 fn head_ref(
     conn: &Connection,
     repo: &RepositoryRecord,

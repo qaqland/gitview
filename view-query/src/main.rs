@@ -11,7 +11,7 @@ use view_query::{
 };
 
 const USAGE: &str =
-    "usage: view-query -t DB [-n N] [-r REV] [-a AFTER] [-N] [-T] [-R RUNS] NAME [-- PATH]";
+    "Usage: view-query -t DB [-n N] [-r REV] [-a AFTER] [-N] [-T] [-R RUNS] NAME [-- PATH]";
 
 struct Args {
     database: Option<PathBuf>,
@@ -25,9 +25,10 @@ struct Args {
     path: Option<String>,
 }
 
+/// `None` when `-h` or `--help` already answered.
 fn parse_args(
     raw: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<Args, Box<dyn std::error::Error>> {
+) -> Result<Option<Args>, Box<dyn std::error::Error>> {
     let mut opts = Options::new();
     opts.optopt("t", "", "SQLite database (or VIEW_DATABASE)", "DB");
     opts.optopt("n", "", "Maximum commits to print", "N");
@@ -45,7 +46,12 @@ fn parse_args(
         "Run the query RUNS times on one connection",
         "RUNS",
     );
+    opts.optflag("h", "help", "Show this help");
     let matches = opts.parse(raw).map_err(|err| format!("{err}\n{USAGE}"))?;
+    if matches.opt_present("h") {
+        print!("{}", opts.usage(USAGE));
+        return Ok(None);
+    }
     let limit = match matches.opt_str("n") {
         Some(n) => n
             .parse()
@@ -75,7 +81,7 @@ fn parse_args(
     if free.next().is_some() {
         return Err(format!("unexpected argument\n{USAGE}").into());
     }
-    Ok(Args {
+    Ok(Some(Args {
         database,
         limit,
         rev,
@@ -85,7 +91,7 @@ fn parse_args(
         runs,
         repo,
         path,
-    })
+    }))
 }
 
 /// One query as a caller would issue it: resolve the repository and revision,
@@ -163,7 +169,10 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> std::process::ExitCode {
-    let result = parse_args(std::env::args_os().skip(1)).and_then(run);
+    let result = parse_args(std::env::args_os().skip(1)).and_then(|args| match args {
+        Some(args) => run(args),
+        None => Ok(()),
+    });
     let Err(err) = result else {
         return std::process::ExitCode::SUCCESS;
     };

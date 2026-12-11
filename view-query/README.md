@@ -5,7 +5,7 @@ Synchronous Rust queries over a view-index SQLite database.
 ## Usage
 
 ```
-usage: view-query -t DB [-n N] [-r REV] [-a AFTER] [-N] [-T] [-R RUNS] NAME [-- PATH]
+Usage: view-query -t DB [-n N] [-r REV] [-a AFTER] [-N] [-T] [-R RUNS] NAME [-- PATH]
 ```
 
 Prints one full commit hash per line, newest first. With no path, shows the
