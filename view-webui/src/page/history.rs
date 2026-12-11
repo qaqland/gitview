@@ -1,5 +1,11 @@
+use std::fmt::Write as _;
+
 use askama::Template;
-use axum::{extract::Path, extract::Query, extract::State, response::Html};
+use axum::{
+    extract::{Path, Query, State},
+    http::HeaderMap,
+    response::{Html, IntoResponse, Response},
+};
 use serde::Deserialize;
 
 use crate::data::{EntryKind, GitPort, LogPage, RepositoryPort, RepositoryRecord, ResolvedRev};
@@ -7,8 +13,9 @@ use crate::error::{AppError, DomainError};
 use crate::web::AppState;
 
 use super::{
-    PathView, RepoHeader, header_status, path_route, path_row, repo_context_at_rev_for_repo,
-    require_repo, split_tail,
+    PathView, RepoHeader, apply_cache_headers, etag_matches, header_status, not_modified_response,
+    path_route, path_row, plain_text_response, repo_context_at_rev_for_repo, require_repo,
+    split_tail, tsv_field, wants_plain_text, weak_etag,
 };
 
 #[derive(Clone, Debug)]
@@ -47,32 +54,61 @@ pub async fn handler(
     State(state): State<AppState>,
     Path((repo_name, tail)): Path<(String, String)>,
     query: Result<Query<HistoryQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<Html<String>, AppError> {
-    async {
-        let repo = require_repo(&state, &repo_name).await?;
-        let Query(query) = query.map_err(|_| {
-            AppError::bad_request("Invalid history parameters.", Some(repo.clone()))
-        })?;
-        let (rev, path) =
-            split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
-        let path = (!path.is_empty()).then_some(path);
-        let repo_ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
-            .await
-            .map_err(|e| e.with_path(&rev, path.as_deref().unwrap_or("")))?;
-        let page = load(
-            &state.repo_port,
-            &state.git_port,
-            &repo_name,
-            &rev,
-            path.clone(),
-            query.after.as_deref(),
-            30,
-        )
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let repo = require_repo(&state, &repo_name).await?;
+    let Query(query) =
+        query.map_err(|_| AppError::bad_request("Invalid history parameters.", Some(repo.clone())))?;
+    let (rev, path) = split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
+    let path = (!path.is_empty()).then_some(path);
+    let repo_ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
         .await
-        .map_err(|e| {
-            AppError::from_domain(e, Some(repo_ctx.repo.clone()))
-                .with_path(&rev, path.as_deref().unwrap_or(""))
-        })?;
+        .map_err(|e| e.with_path(&rev, path.as_deref().unwrap_or("")))?;
+
+    let plain = wants_plain_text(&headers);
+    let etag = weak_etag(
+        &state,
+        if plain { "log-txt" } else { "log-html" },
+        &repo_ctx.rev.commit_hash,
+        query.after.as_deref(),
+    );
+    if etag_matches(&headers, &etag) {
+        return Ok(not_modified_response(&etag, false, true));
+    }
+
+    let page = load(
+        &state.repo_port,
+        &state.git_port,
+        &repo_ctx.repo,
+        &repo_ctx.rev,
+        path.clone(),
+        query.after.as_deref(),
+        30,
+        !plain,
+    )
+    .await
+    .map_err(|e| {
+        AppError::from_domain(e, Some(repo_ctx.repo.clone()))
+            .with_path(&rev, path.as_deref().unwrap_or(""))
+    })?;
+
+    let mut response = if plain {
+        let mut out = String::new();
+        for entry in &page.log.entries {
+            let _ = writeln!(
+                out,
+                "{}\t{}\t{}\t{}",
+                entry.hash,
+                entry.time_label,
+                tsv_field(&entry.author),
+                tsv_field(&entry.subject),
+            );
+        }
+        if let Some(next) = &page.log.next_after {
+            let _ = writeln!(out, "# next: {next}");
+        }
+        plain_text_response(out, true)
+    } else {
         let content = render_body(&page, query.after.is_some())?;
         let path = page.path.as_deref().unwrap_or("");
         let mut header = RepoHeader::new(&repo_ctx.repo.name);
@@ -89,38 +125,40 @@ pub async fn handler(
             page.is_file,
             PathView::Log,
         ));
-        super::render(
+        Html(super::render(
             &format!("{} - History", repo_ctx.repo.name),
             Some(&header),
-            None,
             content,
-        )
-        .map(Html)
-    }
-    .await
+        )?)
+        .into_response()
+    };
+
+    apply_cache_headers(&mut response, &etag, false, true);
+    Ok(response)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn load<R: RepositoryPort, G: GitPort>(
     repo_port: &R,
     git_port: &G,
-    repo_name: &str,
-    rev_name: &str,
+    repo: &RepositoryRecord,
+    rev: &ResolvedRev,
     path: Option<String>,
     after: Option<&str>,
     limit: usize,
+    detect_kind: bool,
 ) -> Result<HistoryPageView, DomainError> {
-    let repo = repo_port
-        .get_repository(repo_name)
-        .await?
-        .ok_or(DomainError::RepoNotFound)?;
-    let rev = repo_port.resolve_rev(repo.id, rev_name).await?;
-    let kind = git_port
-        .path_kind(
-            repo.path.clone(),
-            rev.commit_hash.clone(),
-            path.clone().unwrap_or_default(),
-        )
-        .await?;
+    let kind = if detect_kind && path.is_some() {
+        git_port
+            .path_kind(
+                repo.path.clone(),
+                rev.commit_hash.clone(),
+                path.clone().unwrap_or_default(),
+            )
+            .await?
+    } else {
+        None
+    };
     let history = match path.as_deref() {
         Some(path) => {
             repo_port
@@ -140,7 +178,7 @@ pub async fn load<R: RepositoryPort, G: GitPort>(
             .read_commits(repo.path.clone(), history.hashes)
             .await?
     };
-    let previous_kind = if kind.is_none() {
+    let previous_kind = if detect_kind && path.is_some() && kind.is_none() {
         if let Some(parent) = entries
             .first()
             .and_then(|entry| entry.parent_hashes.first())
@@ -160,9 +198,9 @@ pub async fn load<R: RepositoryPort, G: GitPort>(
     };
     let is_file = previous_kind != Some(EntryKind::Tree) && path.is_some();
     Ok(HistoryPageView {
-        repo,
-        rev,
-        rev_name: rev_name.to_string(),
+        repo: repo.clone(),
+        rev: rev.clone(),
+        rev_name: rev.input.clone(),
         path,
         is_file,
         log: LogPage {

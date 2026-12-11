@@ -1,19 +1,21 @@
+use std::fmt::Write as _;
+
 use askama::Template;
 use axum::{
-    extract::Path,
-    extract::State,
-    response::{Html, Redirect},
+    extract::{Path, State},
+    http::HeaderMap,
+    response::{Html, IntoResponse, Redirect, Response},
 };
 
-use crate::data::{
-    EntryKind, GitPort, ReadmeView, RepositoryPort, RepositoryRecord, ResolvedRev, TreeEntryView,
-};
+use crate::data::git::is_preview_path;
+use crate::data::{EntryKind, GitPort, ReadmeView, RepositoryRecord, ResolvedRev, TreeEntryView};
 use crate::error::{AppError, DomainError};
 use crate::web::AppState;
 
 use super::{
-    PathView, RepoHeader, header_status, join_path, parent_path, path_route, path_row,
-    repo_context_at_rev_for_repo, require_repo, split_tail,
+    PathView, RepoHeader, apply_cache_headers, etag_matches, header_status, is_full_commit_hash,
+    join_path, not_modified_response, parent_path, path_route, path_row, plain_text_response,
+    repo_context_at_rev_for_repo, require_repo, split_tail, tsv_field, wants_plain_text, weak_etag,
 };
 
 #[derive(Clone, Debug)]
@@ -60,25 +62,48 @@ pub async fn default_handler(
 pub async fn handler(
     State(state): State<AppState>,
     Path((repo_name, tail)): Path<(String, String)>,
-) -> Result<Html<String>, AppError> {
-    async {
-        let repo = require_repo(&state, &repo_name).await?;
-        let (rev, path) =
-            split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
-        let repo_ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
-            .await
-            .map_err(|e| e.with_path(&rev, &path))?;
-        let page = load(
-            &state.repo_port,
-            &state.git_port,
-            &repo_name,
-            &rev,
-            path.clone(),
-        )
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let repo = require_repo(&state, &repo_name).await?;
+    let (rev, path) = split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
+    let repo_ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
         .await
-        .map_err(|e| {
-            AppError::from_domain(e, Some(repo_ctx.repo.clone())).with_path(&rev, &path)
-        })?;
+        .map_err(|e| e.with_path(&rev, &path))?;
+
+    let plain = wants_plain_text(&headers);
+    let immutable = is_full_commit_hash(&repo_ctx.rev.input);
+    let etag = weak_etag(
+        &state,
+        if plain { "txt" } else { "html" },
+        &repo_ctx.rev.commit_hash,
+        None,
+    );
+    if etag_matches(&headers, &etag) {
+        return Ok(not_modified_response(&etag, immutable, true));
+    }
+
+    let page = load(
+        &state.git_port,
+        &repo_ctx.repo,
+        &repo_ctx.rev,
+        path.clone(),
+        !plain,
+    )
+    .await
+    .map_err(|e| AppError::from_domain(e, Some(repo_ctx.repo.clone())).with_path(&rev, &path))?;
+
+    let mut response = if plain {
+        let mut out = String::new();
+        for entry in &page.entries {
+            let size = entry
+                .size
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            let name = entry.kind.display_name(&entry.name);
+            let _ = writeln!(out, "{}\t{}\t{}", entry.mode, size, tsv_field(&name));
+        }
+        plain_text_response(out, true)
+    } else {
         let content = render_body(&page)?;
         let mut header = RepoHeader::new(&page.repo.name);
         header.status = Some(header_status(
@@ -95,41 +120,36 @@ pub async fn handler(
             PathView::Tree,
         ));
         let title = format!("{} - Tree {}", page.repo.name, page.path);
-        super::render(&title, Some(&header), None, content).map(Html)
-    }
-    .await
+        Html(super::render(&title, Some(&header), content)?).into_response()
+    };
+
+    apply_cache_headers(&mut response, &etag, immutable, true);
+    Ok(response)
 }
 
-pub async fn load<R: RepositoryPort, G: GitPort>(
-    repo_port: &R,
+pub async fn load<G: GitPort>(
     git_port: &G,
-    repo_name: &str,
-    rev_name: &str,
+    repo: &RepositoryRecord,
+    rev: &ResolvedRev,
     path: String,
+    include_readme: bool,
 ) -> Result<TreePage, DomainError> {
-    let repo = repo_port
-        .get_repository(repo_name)
-        .await?
-        .ok_or(DomainError::RepoNotFound)?;
-    let rev = repo_port.resolve_rev(repo.id, rev_name).await?;
-    let entries = git_port
-        .list_tree(repo.path.clone(), rev.commit_hash.clone(), path.clone())
-        .await?;
-    let readme = git_port
-        .read_readme(
+    let data = git_port
+        .read_tree(
             repo.path.clone(),
             rev.clone(),
             repo.name.clone(),
             path.clone(),
+            include_readme,
         )
         .await?;
     Ok(TreePage {
-        repo,
-        rev,
-        rev_name: rev_name.to_string(),
+        repo: repo.clone(),
+        rev: rev.clone(),
+        rev_name: rev.input.clone(),
         path,
-        entries,
-        readme,
+        entries: data.entries,
+        readme: data.readme,
     })
 }
 
@@ -146,6 +166,9 @@ fn render_body(page: &TreePage) -> Result<String, AppError> {
         .map(|entry| {
             let child_path = join_path(path, &entry.name);
             let op = match entry.kind {
+                EntryKind::Blob if entry.mode != "120000" && is_preview_path(&entry.name) => {
+                    "preview"
+                }
                 EntryKind::Blob => "blob",
                 _ => "tree",
             };
@@ -175,7 +198,14 @@ fn render_body(page: &TreePage) -> Result<String, AppError> {
         readme_href: page
             .readme
             .as_ref()
-            .map(|readme| path_route(repo_name, "blob", rev, &readme.path))
+            .map(|readme| {
+                let op = if readme.html.is_some() {
+                    "preview"
+                } else {
+                    "blob"
+                };
+                path_route(repo_name, op, rev, &readme.path)
+            })
             .unwrap_or_default(),
     }
     .render()

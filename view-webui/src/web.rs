@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use arc_swap::ArcSwap;
 use axum::{
@@ -20,6 +21,7 @@ pub struct AppState {
     pub repo_port: SqliteRepository,
     pub git_port: GitRepository,
     pub config: Arc<ArcSwap<AppConfig>>,
+    config_generation: Arc<AtomicU64>,
 }
 
 impl AppState {
@@ -28,7 +30,12 @@ impl AppState {
             repo_port,
             git_port,
             config: Arc::new(ArcSwap::from_pointee(config)),
+            config_generation: Arc::new(AtomicU64::new(1)),
         }
+    }
+
+    pub fn config_generation(&self) -> u64 {
+        self.config_generation.load(Ordering::Relaxed)
     }
 
     /// Re-reads the configuration file; a broken one leaves the old settings in place.
@@ -47,6 +54,7 @@ impl AppState {
             next.bind.clone_from(&old.bind);
         }
         self.config.store(Arc::new(next));
+        self.config_generation.fetch_add(1, Ordering::Relaxed);
         tracing::info!("configuration reloaded");
         self.warn_config_problems().await;
     }
@@ -89,6 +97,7 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(page::repo_list::handler))
+        .route("/llms.txt", get(llms_txt))
         .route("/static/view.css", get(css))
         .route("/{repo}", get(page::tree::default_handler))
         .route("/{repo}/-/refs", get(page::refs::handler))
@@ -102,10 +111,9 @@ pub fn router(state: AppState) -> Router {
         .route("/{repo}/-/tree", get(page::tree::default_handler))
         .route("/{repo}/-/tree/{*tail}", get(page::tree::handler))
         .route("/{repo}/-/blob/{*tail}", get(page::blob::handler))
+        .route("/{repo}/-/preview/{*tail}", get(page::blob::preview_handler))
         .route("/{repo}/-/raw/{*tail}", get(page::blob::raw_blob))
         .route("/{repo}/-/log/{*tail}", get(page::history::handler))
-        .route("/{repo}/-/history/{*tail}", get(page::history::handler))
-        .route("/{repo}/-/diff/{*tail}", get(page::diff::handler))
         .route("/{repo}/-/commit/{hash}", get(page::commit::handler))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(
@@ -114,6 +122,16 @@ pub fn router(state: AppState) -> Router {
         ))
         .layer(middleware::from_fn(crate::debug_timing::scope_request))
         .with_state(state)
+}
+
+async fn llms_txt() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        include_str!("../static/llms.txt"),
+    )
 }
 
 async fn css() -> impl IntoResponse {

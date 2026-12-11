@@ -23,7 +23,7 @@ html-escape = "0.2"
 percent-encoding = "2"
 rusqlite = "0.33"
 serde = { version = "1", features = ["derive"] }
-syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+syntect = { version = "5.3", default-features = false, features = ["default-onig"] }
 thiserror = "2"
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }

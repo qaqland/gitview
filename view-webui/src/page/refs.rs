@@ -1,15 +1,17 @@
+use std::fmt::Write as _;
+
 use askama::Template;
 use axum::{
-    extract::{Path, Query, State},
-    response::{Html, IntoResponse, Redirect, Response},
+    extract::{Path, State},
+    http::{HeaderMap, HeaderValue, header},
+    response::{Html, IntoResponse, Response},
 };
-use serde::Deserialize;
 
-use super::{RepoHeader, refs_base, require_repo};
-use crate::data::{EntryKind, GitPort, RefRecord, RepositoryPort, RepositoryRecord, short_hash};
+use super::{RepoHeader, plain_text_response, require_repo, tsv_field, wants_plain_text};
+use crate::data::{RefRecord, RepositoryPort, RepositoryRecord, short_hash};
 use crate::error::{AppError, DomainError};
 use crate::format::utc_time_without_zone;
-use crate::url::{display_rev, path_route, query, valid_path};
+use crate::url::{display_rev, path_route, valid_path};
 use crate::web::AppState;
 
 #[derive(Clone, Debug)]
@@ -19,21 +21,21 @@ pub struct RefsPage {
     pub tags: Vec<RefRecord>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy)]
 pub enum SwitchView {
     Tree,
     Blob,
+    Preview,
     Log,
-    History,
 }
+
 impl SwitchView {
     fn op(self) -> &'static str {
         match self {
             Self::Tree => "tree",
             Self::Blob => "blob",
+            Self::Preview => "preview",
             Self::Log => "log",
-            Self::History => "history",
         }
     }
 }
@@ -68,21 +70,23 @@ struct RefsTemplate {
 pub async fn handler(
     State(state): State<AppState>,
     Path(repo_name): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    respond(state, repo_name, String::new(), None, None, None).await
+    respond(state, repo_name, String::new(), None, None, headers).await
 }
 
 pub async fn tags_handler(
     State(state): State<AppState>,
     Path(repo_name): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     respond(
         state,
         repo_name,
         String::new(),
         None,
-        None,
         Some(RefKind::Tags),
+        headers,
     )
     .await
 }
@@ -90,38 +94,33 @@ pub async fn tags_handler(
 pub async fn branches_handler(
     State(state): State<AppState>,
     Path(repo_name): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     respond(
         state,
         repo_name,
         String::new(),
         None,
-        None,
         Some(RefKind::Branches),
+        headers,
     )
     .await
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RefsPathQuery {
-    to: Option<String>,
 }
 
 pub async fn path_handler(
     State(state): State<AppState>,
     Path((repo_name, mode, path)): Path<(String, String, String)>,
-    input: Result<Query<RefsPathQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    path_respond(state, repo_name, mode, path, input).await
+    path_respond(state, repo_name, mode, path, headers).await
 }
 
 pub async fn path_root_handler(
     State(state): State<AppState>,
     Path((repo_name, mode)): Path<(String, String)>,
-    input: Result<Query<RefsPathQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    path_respond(state, repo_name, mode, String::new(), input).await
+    path_respond(state, repo_name, mode, String::new(), headers).await
 }
 
 async fn path_respond(
@@ -129,17 +128,14 @@ async fn path_respond(
     repo_name: String,
     mode: String,
     path: String,
-    input: Result<Query<RefsPathQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let repo = require_repo(&state, &repo_name).await?;
-    let Query(input) = input.map_err(|_| {
-        AppError::bad_request("Invalid version switch parameters.", Some(repo.clone()))
-    })?;
     let view = match mode.as_str() {
         "tree" => SwitchView::Tree,
         "blob" => SwitchView::Blob,
+        "preview" => SwitchView::Preview,
         "log" => SwitchView::Log,
-        "history" => SwitchView::History,
         _ => {
             return Err(AppError::bad_request(
                 "Unknown view in refs path.",
@@ -147,7 +143,7 @@ async fn path_respond(
             ));
         }
     };
-    respond(state, repo_name, path, Some(view), input.to, None).await
+    respond(state, repo_name, path, Some(view), None, headers).await
 }
 
 async fn respond(
@@ -155,8 +151,8 @@ async fn respond(
     repo_name: String,
     path: String,
     view: Option<SwitchView>,
-    to: Option<String>,
     kind: Option<RefKind>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let repo = require_repo(&state, &repo_name).await?;
     if !valid_path(&path) {
@@ -165,63 +161,65 @@ async fn respond(
             Some(repo),
         ));
     }
-    if let (Some(target), Some(view)) = (&to, view) {
-        let target_rev = state
-            .repo_port
-            .resolve_rev(repo.id, target)
-            .await
-            .map_err(|e| AppError::from_domain(e, Some(repo.clone())).with_path(target, &path))?;
-        if !matches!(view, SwitchView::Log | SwitchView::History) {
-            let kind = state
-                .git_port
-                .path_kind(repo.path.clone(), target_rev.commit_hash, path.clone())
-                .await
-                .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
-            let expected = match view {
-                SwitchView::Tree => EntryKind::Tree,
-                _ => EntryKind::Blob,
-            };
-            if kind != Some(expected) {
-                return Err(AppError::not_found("path not found", Some(repo.clone()))
-                    .with_path(target, &path));
+    let page = load(&state.repo_port, &repo)
+        .await
+        .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
+
+    if wants_plain_text(&headers) {
+        let mut out = String::new();
+        if !matches!(kind, Some(RefKind::Tags)) {
+            for r in &page.branches {
+                let _ = writeln!(
+                    out,
+                    "{}\t{}\t{}",
+                    tsv_field(&r.full_name),
+                    r.commit_hash,
+                    utc_time_without_zone(r.time),
+                );
             }
         }
-        return Ok(
-            Redirect::temporary(&path_route(&repo_name, view.op(), target, &path)).into_response(),
-        );
+        if !matches!(kind, Some(RefKind::Branches)) {
+            for r in &page.tags {
+                let _ = writeln!(
+                    out,
+                    "{}\t{}\t{}",
+                    tsv_field(&r.full_name),
+                    r.commit_hash,
+                    utc_time_without_zone(r.time),
+                );
+            }
+        }
+        return Ok(plain_text_response(out, true));
     }
-    let default = super::default_rev(&state, &repo).await?;
-    let page = load(&state.repo_port, &repo_name)
-        .await
-        .map_err(|e| AppError::from_domain(e, Some(repo)))?;
+
+    let default = super::default_rev(&state, &repo).await.unwrap_or_default();
     let title = match (view, kind) {
         (Some(_), _) => "Switch version",
         (None, Some(RefKind::Tags)) => "Tags",
         _ => "Branches",
     };
-    let header = RepoHeader::new(&repo_name);
+    let header_view = RepoHeader::new(&repo_name);
     let content = render_body(&page, view, &path, kind, &default, title)?;
-    super::render(
+    let html = super::render(
         &format!("{repo_name} - {title}"),
-        Some(&header),
-        None,
+        Some(&header_view),
         content,
-    )
-    .map(|html| Html(html).into_response())
+    )?;
+    let mut response = Html(html).into_response();
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Accept"));
+    Ok(response)
 }
 
 pub async fn load<R: RepositoryPort>(
     repo_port: &R,
-    repo_name: &str,
+    repo: &RepositoryRecord,
 ) -> Result<RefsPage, DomainError> {
-    let repo = repo_port
-        .get_repository(repo_name)
-        .await?
-        .ok_or(DomainError::RepoNotFound)?;
     let branches = repo_port.list_refs(repo.id, 0).await?;
     let tags = repo_port.list_refs(repo.id, 1).await?;
     Ok(RefsPage {
-        repo,
+        repo: repo.clone(),
         branches,
         tags,
     })
@@ -246,7 +244,7 @@ fn render_body(
                     reference.show_name.clone()
                 };
                 let href = if let Some(view) = view {
-                    query(&refs_base(repo, view.op(), path), &[("to", &rev)])
+                    path_route(repo, view.op(), &rev, path)
                 } else {
                     path_route(repo, "tree", &rev, "")
                 };
@@ -272,7 +270,6 @@ fn render_body(
             "Continue viewing {} of {}.",
             match view {
                 Some(SwitchView::Log) => "log",
-                Some(SwitchView::History) => "history",
                 _ => "content",
             },
             if path.is_empty() {

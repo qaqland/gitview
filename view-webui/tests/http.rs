@@ -12,13 +12,14 @@ fn app() -> Router {
 async fn tree_links_open_encoded_paths_and_markdown_views() {
     let app = app();
     let tree = html(&app, "/paths/-/tree/main/docs", StatusCode::OK).await;
-    let blob = "/paths/-/blob/main/docs/%E4%B8%AD%E6%96%87.md";
-    assert!(tree.contains(&format!("href=\"{blob}\">中文.md</a>")));
+    let preview_url = "/paths/-/preview/main/docs/%E4%B8%AD%E6%96%87.md";
+    let blob_url = "/paths/-/blob/main/docs/%E4%B8%AD%E6%96%87.md";
+    assert!(tree.contains(&format!("href=\"{preview_url}\">中文.md</a>")));
     assert!(tree.contains("href=\"/paths/-/blob/main/docs/with%20space.txt\""));
 
-    let preview = html(&app, blob, StatusCode::OK).await;
-    assert!(preview.contains("<p>text</p>"));
-    let code = html(&app, &format!("{blob}?view=code"), StatusCode::OK).await;
+    let preview = html(&app, preview_url, StatusCode::OK).await;
+    assert!(preview.contains("<p>text</p>") && !preview.contains("id=\"L1\""));
+    let code = html(&app, blob_url, StatusCode::OK).await;
     assert!(code.contains("id=\"L1\"") && !code.contains("<p>text</p>"));
 }
 
@@ -29,17 +30,10 @@ async fn refs_and_directory_redirects_keep_the_browsing_context() {
         ("/paths", "/paths/-/tree/main"),
         ("/paths/-/tree", "/paths/-/tree/main"),
         ("/paths/-/blob/main/docs", "/paths/-/tree/main/docs"),
+        ("/paths/-/preview/main/docs", "/paths/-/tree/main/docs"),
         (
-            "/refs/-/refs/blob/my.txt?to=branch-00001",
-            "/refs/-/blob/branch-00001/my.txt",
-        ),
-        (
-            "/refs/-/refs/blob/my.txt?to=tag%2Ftag-00001",
-            "/refs/-/blob/tag/tag-00001/my.txt",
-        ),
-        (
-            "/paths/-/refs/history/note.txt?to=main",
-            "/paths/-/history/main/note.txt",
+            "/paths/-/preview/main/docs/with%20space.txt",
+            "/paths/-/blob/main/docs/with%20space.txt",
         ),
     ] {
         redirect(&app, uri, target).await;
@@ -48,9 +42,10 @@ async fn refs_and_directory_redirects_keep_the_browsing_context() {
         ("/refs/-/refs", "/refs/-/tree/main"),
         ("/refs/-/branches", "/refs/-/tree/branch-00001"),
         ("/refs/-/tags", "/refs/-/tree/tag/tag-00001"),
+        ("/refs/-/refs/blob/my.txt", "/refs/-/blob/branch-00001/my.txt"),
         (
-            "/refs/-/refs/blob/my.txt",
-            "/refs/-/refs/blob/my.txt?to=branch-00001",
+            "/refs/-/refs/preview/my.txt",
+            "/refs/-/preview/branch-00001/my.txt",
         ),
     ] {
         assert!(
@@ -65,7 +60,7 @@ async fn refs_and_directory_redirects_keep_the_browsing_context() {
 #[tokio::test]
 async fn older_commits_link_leads_back_to_latest() {
     let app = app();
-    let page = html(&app, "/linear/-/history/main", StatusCode::OK).await;
+    let page = html(&app, "/linear/-/log/main", StatusCode::OK).await;
     let (before, _) = page
         .split_once("\">Older commits</a>")
         .expect("pagination link");
@@ -79,46 +74,43 @@ async fn older_commits_link_leads_back_to_latest() {
 async fn raw_and_patch_downloads() {
     let app = app();
     let raw = "/paths/-/raw/main/docs/with%20space.txt";
-    for (uri, disposition) in [
-        (raw.to_owned(), "inline"),
-        (
-            format!("{raw}?download=1"),
-            "attachment; filename*=UTF-8''with%20space.txt",
-        ),
-    ] {
-        let (status, headers, body) = get(&app, &uri).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
-        assert_eq!(headers["content-disposition"], disposition);
-        assert_eq!(headers["x-content-type-options"], "nosniff");
-        assert_eq!(
-            headers["content-security-policy"],
-            "default-src 'none'; sandbox"
-        );
-        assert_eq!(&body[..], b"text\n");
-    }
-
-    let diff = html(&app, "/paths/-/diff/main/note.txt", StatusCode::OK).await;
-    assert!(diff.contains("+second"));
-    let commit = html(&app, "/paths/-/commit/main", StatusCode::OK).await;
-    let (before, _) = commit.split_once("\">Raw patch</a>").expect("patch link");
-    let (_, patch) = before.rsplit_once("href=\"").unwrap();
-    assert!(patch.starts_with("/paths/-/commit/") && patch.ends_with(".patch"));
-    let (status, headers, body) = get(&app, patch).await;
+    let (status, headers, body) = get(&app, raw).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers["content-type"], "text/x-patch; charset=utf-8");
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(headers["content-disposition"], "inline");
     assert_eq!(headers["x-content-type-options"], "nosniff");
     assert_eq!(
         headers["content-security-policy"],
         "default-src 'none'; sandbox"
     );
-    assert!(
-        headers["content-disposition"]
-            .to_str()
-            .unwrap()
-            .starts_with("attachment")
-    );
+    assert_eq!(&body[..], b"text\n");
+
+    let commit = html(&app, "/paths/-/commit/main", StatusCode::OK).await;
+    let (before_diff, _) = commit.split_once("\">Raw diff</a>").expect("diff link");
+    let (_, diff_url) = before_diff.rsplit_once("href=\"").unwrap();
+    assert!(diff_url.starts_with("/paths/-/commit/") && diff_url.ends_with(".diff"));
+    let (status, headers, body) = get(&app, diff_url).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
     assert!(std::str::from_utf8(&body).unwrap().contains("+second"));
+
+    let (before, _) = commit.split_once("\">Raw patch</a>").expect("patch link");
+    let (_, patch) = before.rsplit_once("href=\"").unwrap();
+    assert!(patch.starts_with("/paths/-/commit/") && patch.ends_with(".patch"));
+    let (status, headers, body) = get(&app, patch).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(headers["content-disposition"], "inline");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(
+        headers["content-security-policy"],
+        "default-src 'none'; sandbox"
+    );
+    let patch_text = std::str::from_utf8(&body).unwrap();
+    assert!(patch_text.starts_with("From "));
+    assert!(patch_text.contains("Subject: [PATCH] "));
+    assert!(patch_text.contains("+second"));
 }
 
 #[tokio::test]
@@ -133,15 +125,10 @@ async fn stylesheet_and_error_responses() {
         "/no-such-repo",
         "/paths/-/unknown",
         "/paths/-/blob/main/missing.txt",
-        "/paths/-/refs/blob/docs?to=main",
+        "/paths/-/history/main",
+        "/paths/-/diff/main/note.txt",
     ] {
         html(&app, uri, StatusCode::NOT_FOUND).await;
     }
-    for uri in [
-        "/paths/-/blob/main/note.txt?view=invalid",
-        "/refs/-/refs/tree?kind=tags",
-        "/paths/-/raw/main/note.txt?download=invalid",
-    ] {
-        html(&app, uri, StatusCode::BAD_REQUEST).await;
-    }
+    html(&app, "/refs/-/refs/unknown", StatusCode::BAD_REQUEST).await;
 }

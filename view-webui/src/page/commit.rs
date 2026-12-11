@@ -1,12 +1,16 @@
 use askama::Template;
 use axum::{
     extract::{Path, State},
+    http::{HeaderMap, header},
     response::{Html, IntoResponse, Response},
 };
 
-use super::{ActionLink, PathRow, RepoHeader, commit_status, require_repo};
+use super::{
+    ActionLink, PathRow, RepoHeader, apply_cache_headers, commit_status, etag_matches,
+    is_full_commit_hash, not_modified_response, require_repo, weak_etag,
+};
 use crate::data::{
-    CommitDiffView, CommitInfo, GitPort, RepositoryPort, RepositoryRecord, short_hash,
+    CommitDiffView, CommitInfo, GitPort, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
 };
 use crate::error::{AppError, DomainError};
 use crate::url::path_route;
@@ -28,6 +32,8 @@ struct ChangedFileRow {
     view_label: &'static str,
     anchor: String,
     diff: Vec<DiffLine>,
+    is_binary: bool,
+    too_large: bool,
     truncated: bool,
 }
 
@@ -35,6 +41,7 @@ struct DiffLine {
     class: &'static str,
     text: String,
 }
+
 struct Parent {
     short: String,
     href: String,
@@ -50,90 +57,125 @@ struct CommitTemplate {
     insertions: usize,
     deletions: usize,
     files: Vec<ChangedFileRow>,
+    diff_href: String,
     patch_href: String,
+    files_truncated: bool,
     truncated: bool,
 }
 
 pub async fn handler(
     State(state): State<AppState>,
-    Path((repo_name, hash)): Path<(String, String)>,
+    Path((repo_name, raw_hash)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    async {
-        let patch = hash.ends_with(".patch");
-        let hash = hash.strip_suffix(".patch").unwrap_or(&hash);
-        let repo = require_repo(&state, &repo_name).await?;
-        let page = load(&state.repo_port, &state.git_port, &repo_name, hash)
+    let (format, hash) = if let Some(h) = raw_hash.strip_suffix(".patch") {
+        ("patch", h)
+    } else if let Some(h) = raw_hash.strip_suffix(".diff") {
+        ("diff", h)
+    } else {
+        ("html", raw_hash.as_str())
+    };
+
+    let repo = require_repo(&state, &repo_name).await?;
+    let rev = state
+        .repo_port
+        .resolve_rev(repo.id, hash)
+        .await
+        .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
+
+    let immutable = is_full_commit_hash(hash);
+    let etag = weak_etag(&state, format, &rev.commit_hash, None);
+    if etag_matches(&headers, &etag) {
+        return Ok(not_modified_response(&etag, immutable, false));
+    }
+
+    if format == "diff" {
+        let diff = state
+            .git_port
+            .commit_diff_raw(repo.path.clone(), rev.commit_hash.clone())
             .await
             .map_err(|e| AppError::from_domain(e, Some(repo)))?;
-        if patch {
-            return Ok((
-                [
-                    (
-                        axum::http::header::CONTENT_TYPE,
-                        "text/x-patch; charset=utf-8".to_string(),
-                    ),
-                    (
-                        axum::http::header::CONTENT_DISPOSITION,
-                        format!(
-                            "attachment; filename=\"{}.patch\"",
-                            page.diff.commit.short_hash
-                        ),
-                    ),
-                    (
-                        axum::http::header::X_CONTENT_TYPE_OPTIONS,
-                        "nosniff".to_string(),
-                    ),
-                    (
-                        axum::http::header::CONTENT_SECURITY_POLICY,
-                        "default-src 'none'; sandbox".to_string(),
-                    ),
-                ],
-                page.diff.patch_text,
-            )
-                .into_response());
-        }
-        let mut header = RepoHeader::new(&page.repo.name);
-        header.status = Some(commit_status(&page.diff.commit.hash));
-        header.path = Some(PathRow {
-            description: String::new(),
-            homepage: None,
-            clone_url: None,
-            root_repo_href: None,
-            crumbs: Vec::new(),
-            ellipsis: false,
-            actions: commit_actions(&page),
-            current_action: "",
-        });
-        let content = render_body(&page)?;
-        super::render(
-            &format!(
-                "{} - {} - {}",
-                page.repo.name, page.diff.commit.short_hash, page.diff.commit.subject
-            ),
-            Some(&header),
-            None,
-            content,
+        let mut response = (
+            [
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+                (header::CONTENT_DISPOSITION, "inline".to_string()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; sandbox".to_string(),
+                ),
+            ],
+            diff,
         )
-        .map(|html| Html(html).into_response())
+            .into_response();
+        apply_cache_headers(&mut response, &etag, immutable, false);
+        return Ok(response);
     }
-    .await
+
+    if format == "patch" {
+        let patch = state
+            .git_port
+            .commit_format_patch(repo.path.clone(), rev.commit_hash.clone())
+            .await
+            .map_err(|e| AppError::from_domain(e, Some(repo)))?;
+        let mut response = (
+            [
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+                (header::CONTENT_DISPOSITION, "inline".to_string()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; sandbox".to_string(),
+                ),
+            ],
+            patch,
+        )
+            .into_response();
+        apply_cache_headers(&mut response, &etag, immutable, false);
+        return Ok(response);
+    }
+
+    let page = load(&state.git_port, &repo, &rev)
+        .await
+        .map_err(|e| AppError::from_domain(e, Some(repo)))?;
+    let mut header_view = RepoHeader::new(&page.repo.name);
+    header_view.status = Some(commit_status(&page.diff.commit.hash));
+    header_view.path = Some(PathRow {
+        description: String::new(),
+        homepage: None,
+        clone_url: None,
+        root_repo_href: None,
+        crumbs: Vec::new(),
+        ellipsis: false,
+        actions: commit_actions(&page),
+        current_action: "",
+    });
+    let content = render_body(&page)?;
+    let html = super::render(
+        &format!(
+            "{} - {} - {}",
+            page.repo.name, page.diff.commit.short_hash, page.diff.commit.subject
+        ),
+        Some(&header_view),
+        content,
+    )?;
+    let mut response = Html(html).into_response();
+    apply_cache_headers(&mut response, &etag, immutable, false);
+    Ok(response)
 }
 
-pub async fn load<R: RepositoryPort, G: GitPort>(
-    repo_port: &R,
+pub async fn load<G: GitPort>(
     git_port: &G,
-    repo_name: &str,
-    hash: &str,
+    repo: &RepositoryRecord,
+    rev: &ResolvedRev,
 ) -> Result<CommitPage, DomainError> {
-    let repo = repo_port
-        .get_repository(repo_name)
-        .await?
-        .ok_or(DomainError::RepoNotFound)?;
-    let rev = repo_port.resolve_rev(repo.id, hash).await?;
     let diff = git_port
-        .commit_diff(repo.path.clone(), rev.commit_hash)
+        .commit_diff(repo.path.clone(), rev.commit_hash.clone())
         .await?;
-    Ok(CommitPage { repo, diff })
+    Ok(CommitPage {
+        repo: repo.clone(),
+        diff,
+    })
 }
 
 fn commit_actions(page: &CommitPage) -> Vec<ActionLink> {
@@ -149,6 +191,10 @@ fn commit_actions(page: &CommitPage) -> Vec<ActionLink> {
             href: path_route(repo, "commit", parent, ""),
         });
     }
+    actions.push(ActionLink {
+        label: "Raw diff",
+        href: path_route(repo, "commit", &format!("{}.diff", diff.commit.hash), ""),
+    });
     actions.push(ActionLink {
         label: "Raw patch",
         href: path_route(repo, "commit", &format!("{}.patch", diff.commit.hash), ""),
@@ -203,6 +249,8 @@ fn render_body(page: &CommitPage) -> Result<String, AppError> {
                         text: line.clone(),
                     })
                     .collect(),
+                is_binary: file.is_binary,
+                too_large: file.too_large,
                 truncated: file.truncated,
             }
         })
@@ -226,7 +274,9 @@ fn render_body(page: &CommitPage) -> Result<String, AppError> {
         insertions: diff.insertions,
         deletions: diff.deletions,
         files,
+        diff_href: path_route(repo, "commit", &format!("{}.diff", c.hash), ""),
         patch_href: path_route(repo, "commit", &format!("{}.patch", c.hash), ""),
+        files_truncated: diff.files_truncated,
         truncated: diff.truncated,
     }
     .render()

@@ -10,23 +10,23 @@
 </section>
 <section aria-labelledby="changes-title">
   <h2 id="changes-title">Changes</h2>
-  <p>{{ files_changed }} files changed · <span class="diff-add">+{{ insertions }}</span> <span class="diff-del">−{{ deletions }}</span></p>
+  <p>{{ files_changed }}{% if files_truncated %}+{% endif %} files changed · <span class="diff-add">+{{ insertions }}</span> <span class="diff-del">−{{ deletions }}</span></p>
   {% if files.is_empty() %}<p class="muted">No file changes.</p>{% else %}
   <div class="scroll-x"><table class="list changes-list">
-    <thead><tr><th scope="col">File</th><th scope="col">Status</th><th scope="col">Add</th><th scope="col">Del</th><th scope="col">Content</th></tr></thead>
+    <thead><tr><th scope="col">File</th><th scope="col">Status</th><th scope="col">Add</th><th scope="col">Del</th></tr></thead>
     <tbody>
     {% for file in files %}
-      <tr><td class="mono"><a href="#{{ file.anchor }}">{% if let Some(old_path) = file.old_path %}{{ old_path }} → {% endif %}{{ file.path }}</a></td><td>{{ file.status }}</td><td class="diff-add">+{{ file.additions }}</td><td class="diff-del">−{{ file.deletions }}</td><td>{% if file.blob_href.is_empty() %}<span class="muted">{{ file.view_label }}</span>{% else %}<a href="{{ file.blob_href }}">{{ file.view_label }}</a>{% endif %}</td></tr>
+      <tr><td class="mono"><a href="#{{ file.anchor }}">{% if let Some(old_path) = file.old_path %}{{ old_path }} → {% endif %}{{ file.path }}</a></td><td>{{ file.status }}</td><td class="diff-add">+{{ file.additions }}</td><td class="diff-del">−{{ file.deletions }}</td></tr>
     {% endfor %}
     </tbody>
   </table></div>
   {% endif %}
 </section>
-{% if truncated %}<p class="notice">Only the first 600 diff lines are shown. <a href="{{ patch_href }}">Download the complete patch</a>.</p>{% endif %}
+{% if truncated %}<p class="notice">This diff is truncated for display (limits: 100 files, 1000 lines, 5000 chars/line, 1 MiB/file). Download the complete <a href="{{ diff_href }}">.diff</a> or <a href="{{ patch_href }}">.patch</a>.</p>{% endif %}
 {% for file in files %}
 <section id="{{ file.anchor }}" class="diff-section" aria-label="Diff for {{ file.path }}">
   <div class="file-heading"><h2>{{ file.path }}</h2>{% if !file.blob_href.is_empty() %}<a href="{{ file.blob_href }}">{{ file.view_label }}</a>{% endif %}</div>
   {% if !file.diff.is_empty() %}<div class="diff" tabindex="0" role="region" aria-label="Diff">{% for line in file.diff %}<div class="diff-line{% if !line.class.is_empty() %} {{ line.class }}{% endif %}">{{ line.text }}</div>{% endfor %}</div>{% endif %}
-  {% if file.truncated %}<p class="muted">This diff is incomplete. <a href="{{ patch_href }}">Download the complete patch</a>.</p>{% else if file.diff.is_empty() %}<p class="muted">No text diff is available for this file.</p>{% endif %}
+  {% if file.is_binary %}<p class="muted">Binary file diff is not displayed.</p>{% else if file.too_large %}<p class="muted">File exceeds 1 MiB diff limit. Download <a href="{{ diff_href }}">.diff</a> or <a href="{{ patch_href }}">.patch</a>.</p>{% else if file.truncated %}<p class="muted">This diff is incomplete. Download <a href="{{ diff_href }}">.diff</a> or <a href="{{ patch_href }}">.patch</a>.</p>{% else if file.diff.is_empty() %}<p class="muted">No text diff is available for this file.</p>{% endif %}
 </section>
 {% endfor %}

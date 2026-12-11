@@ -5,8 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ title }}</title>
   <link rel="stylesheet" href="/static/view.css">
-  {% if alternate_markdown_href.len() > 0 %}<link rel="alternate" type="text/markdown" href="{{ alternate_markdown_href }}">{% endif %}
-  {% if alternate_text_href.len() > 0 %}<link rel="alternate" type="text/plain" href="{{ alternate_text_href }}">{% endif %}
+  <link rel="help" type="text/plain" href="/llms.txt">
 </head>
 <body>
   <a class="skip-link" href="#content">Skip to content</a>

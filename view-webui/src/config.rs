@@ -193,7 +193,13 @@ impl SiteConfig {
     pub fn highlight_size_limit(&self) -> i64 {
         self.site
             .highlight_size_limit
-            .map_or(256 * 1024, |limit| limit.0)
+            .map_or(64 * 1024, |limit| limit.0)
+    }
+
+    pub fn has_explicit_description(&self, repo: &str) -> bool {
+        self.repos
+            .get(repo)
+            .is_some_and(|table| table.description.is_some())
     }
 
     /// `own` reads the repository's description file, only when it is needed.
@@ -287,7 +293,7 @@ mod tests {
         let site = parse("");
         assert_eq!(site.title(), "projects");
         assert_eq!(site.css(), None);
-        assert_eq!(site.highlight_size_limit(), 256 * 1024);
+        assert_eq!(site.highlight_size_limit(), 64 * 1024);
         assert_eq!(site.description("x", || None), "");
         assert_eq!(site.default_ref("x"), None);
         assert!(!site.hide("x"));

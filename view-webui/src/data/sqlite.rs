@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
-use deadpool_sqlite::{Config, Pool, Runtime};
+use deadpool_sqlite::{Config, Hook, HookError, Pool, Runtime};
 use view_query::{LogPath, QueryError, RefKind};
 
 use crate::data::{HistoryPage, RefRecord, RepositoryPort, RepositoryRecord, ResolvedRev};
@@ -18,7 +20,17 @@ impl SqliteRepository {
             "database not found: {path}"
         );
         let cfg = Config::new(path);
-        let pool = cfg.create_pool(Runtime::Tokio1)?;
+        let pool = cfg
+            .builder(Runtime::Tokio1)?
+            .post_create(Hook::async_fn(|conn, _| {
+                Box::pin(async move {
+                    conn.interact(|conn| view_query::configure_connection(conn))
+                        .await
+                        .map_err(|err| HookError::Message(err.to_string().into()))?
+                        .map_err(|err| HookError::Message(err.to_string().into()))
+                })
+            }))
+            .build()?;
         Ok(Self { pool })
     }
 
@@ -33,7 +45,6 @@ impl SqliteRepository {
         };
         let _timer = crate::debug_timing::start(operation);
         conn.interact(move |conn| {
-            view_query::configure_connection(conn).map_err(query_error)?;
             let tx = conn.transaction()?;
             let result = f(&tx)?;
             tx.commit()?;
@@ -45,9 +56,15 @@ impl SqliteRepository {
 
 #[async_trait]
 impl RepositoryPort for SqliteRepository {
-    async fn list_repositories(&self) -> Result<Vec<RepositoryRecord>, DomainError> {
-        self.interact("sqlite.list_repositories", |conn| {
-            view_query::list_repositories(conn).map_err(query_error)
+    async fn list_repositories_with_head_time(
+        &self,
+        preferred: BTreeMap<String, String>,
+    ) -> Result<Vec<(RepositoryRecord, Option<i64>)>, DomainError> {
+        self.interact("sqlite.list_repositories", move |conn| {
+            view_query::list_repositories_with_head_time(conn, |name| {
+                preferred.get(name).map(String::as_str)
+            })
+            .map_err(query_error)
         })
         .await
     }
@@ -71,19 +88,6 @@ impl RepositoryPort for SqliteRepository {
             let rev =
                 view_query::head_rev(conn, &repo, preferred.as_deref()).map_err(query_error)?;
             Ok(url_rev(&rev.input))
-        })
-        .await
-    }
-
-    async fn head_time(
-        &self,
-        repo: &RepositoryRecord,
-        preferred: Option<&str>,
-    ) -> Result<Option<i64>, DomainError> {
-        let repo = repo.clone();
-        let preferred = preferred.map(str::to_owned);
-        self.interact("sqlite.head_time", move |conn| {
-            view_query::head_time(conn, &repo, preferred.as_deref()).map_err(query_error)
         })
         .await
     }
@@ -131,6 +135,7 @@ impl RepositoryPort for SqliteRepository {
             let refs = refs
                 .into_iter()
                 .map(|record| RefRecord {
+                    full_name: record.full_name,
                     show_name: record.show_name.replace('/', ":"),
                     commit_hash: record.commit_hash,
                     time: record.time,

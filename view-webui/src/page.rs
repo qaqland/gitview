@@ -1,25 +1,31 @@
 use askama::Template;
+use axum::{
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
 
 use crate::config;
 use crate::data::{RepositoryPort, RepositoryRecord, ResolvedRev, short_hash};
 use crate::debug_timing;
 use crate::error::AppError;
 pub use crate::url::path_route;
-use crate::url::{display_rev, query, repo_route, valid_path};
+use crate::url::{display_rev, repo_route, valid_path};
 use crate::web::AppState;
 
 pub mod blob;
 pub mod commit;
-pub mod diff;
 pub mod history;
 pub mod refs;
 pub mod repo_list;
 pub mod tree;
 
+const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PathView {
     Tree,
     Blob,
+    Preview,
     Log,
 }
 
@@ -28,6 +34,7 @@ impl PathView {
         match self {
             Self::Tree => "tree",
             Self::Blob => "blob",
+            Self::Preview => "preview",
             Self::Log => "log",
         }
     }
@@ -102,8 +109,6 @@ struct HeaderTemplate<'a> {
 struct PageTemplate {
     title: String,
     header_html: String,
-    alternate_markdown_href: String,
-    alternate_text_href: String,
     content_html: String,
     generated: String,
     version: &'static str,
@@ -128,7 +133,6 @@ struct ErrorTemplate {
 pub fn render(
     title: &str,
     header: Option<&RepoHeader>,
-    alternate: Option<(&str, &str)>,
     content_html: String,
 ) -> Result<String, AppError> {
     let header_html = {
@@ -140,15 +144,9 @@ pub fn render(
         .render()
         .map_err(AppError::internal)?
     };
-    let (alternate_markdown_href, alternate_text_href) = match alternate {
-        Some((md, txt)) => (md.to_string(), txt.to_string()),
-        None => (String::new(), String::new()),
-    };
     let page = PageTemplate {
         title: title.to_string(),
         header_html,
-        alternate_markdown_href,
-        alternate_text_href,
         content_html,
         generated: debug_timing::request_elapsed()
             .map(|elapsed| format!("{:.3}", elapsed.as_secs_f64()))
@@ -204,12 +202,129 @@ pub fn render_error(error: &AppError) -> String {
         .unwrap_or_else(|_| "template error".to_string())
     };
     let title = if error.indexing { "Indexing" } else { "Error" };
-    render(title, header.as_ref(), None, body).unwrap_or_else(|_| {
+    render(title, header.as_ref(), body).unwrap_or_else(|_| {
         format!(
             "<!doctype html><html><body><h1>Error {}</h1></body></html>",
             error.status.as_u16()
         )
     })
+}
+
+pub fn is_full_commit_hash(rev: &str) -> bool {
+    rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn weak_etag(
+    state: &AppState,
+    format: &str,
+    commit_hash: &str,
+    extra: Option<&str>,
+) -> String {
+    let ver = env!("CARGO_PKG_VERSION");
+    let config_gen = state.config_generation();
+    match extra {
+        Some(extra) if !extra.is_empty() => {
+            format!("W/\"{ver}-{config_gen}-{format}-{commit_hash}-{extra}\"")
+        }
+        _ => format!("W/\"{ver}-{config_gen}-{format}-{commit_hash}\""),
+    }
+}
+
+pub fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let target = etag.strip_prefix("W/").unwrap_or(etag);
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|val| val.to_str().ok())
+        .flat_map(|val| val.split(','))
+        .map(str::trim)
+        .any(|candidate| {
+            candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == target
+        })
+}
+
+pub fn not_modified_response(etag: &str, immutable: bool, vary_accept: bool) -> Response {
+    let mut response = StatusCode::NOT_MODIFIED.into_response();
+    apply_cache_headers(&mut response, etag, immutable, vary_accept);
+    response
+}
+
+pub fn apply_cache_headers(
+    response: &mut Response,
+    etag: &str,
+    immutable: bool,
+    vary_accept: bool,
+) {
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(etag) {
+        headers.insert(header::ETAG, value);
+    }
+    if immutable {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(IMMUTABLE_CACHE),
+        );
+    }
+    if vary_accept {
+        headers.insert(header::VARY, HeaderValue::from_static("Accept"));
+    }
+}
+
+/// True only when `Accept` explicitly requests `text/plain` (ignoring `*/*` and `text/*`).
+pub fn wants_plain_text(headers: &HeaderMap) -> bool {
+    let mut plain_q: Option<f32> = None;
+    let mut html_q: Option<f32> = None;
+
+    for value in headers.get_all(header::ACCEPT) {
+        let Ok(raw) = value.to_str() else {
+            continue;
+        };
+        for item in raw.split(',') {
+            let mut parts = item.split(';').map(str::trim);
+            let Some(media_type) = parts.next() else {
+                continue;
+            };
+            let mut q = 1.0_f32;
+            for param in parts {
+                if let Some(val) = param.strip_prefix("q=").or_else(|| param.strip_prefix("Q="))
+                    && let Ok(parsed) = val.trim().parse::<f32>()
+                {
+                    q = parsed.clamp(0.0, 1.0);
+                }
+            }
+            if media_type.eq_ignore_ascii_case("text/plain") {
+                plain_q = Some(plain_q.map_or(q, |prev| prev.max(q)));
+            } else if media_type.eq_ignore_ascii_case("text/html") {
+                html_q = Some(html_q.map_or(q, |prev| prev.max(q)));
+            }
+        }
+    }
+
+    match plain_q {
+        Some(q) if q > 0.0 => html_q.is_none_or(|hq| q >= hq),
+        _ => false,
+    }
+}
+
+pub fn tsv_field(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if matches!(c, '\t' | '\r' | '\n') { ' ' } else { c })
+        .collect()
+}
+
+pub fn plain_text_response(body: String, vary_accept: bool) -> Response {
+    let mut response = (
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        body,
+    )
+        .into_response();
+    if vary_accept {
+        response
+            .headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Accept"));
+    }
+    response
 }
 
 /// The default revision in URL form, honoring `default-ref`.
@@ -350,6 +465,7 @@ pub fn path_row(
         let op = match (view, last, is_file) {
             (PathView::Log, _, _) => "log",
             (PathView::Blob, true, _) => "blob",
+            (PathView::Preview, true, _) => "preview",
             _ => "tree",
         };
         crumbs.push(Crumb {
@@ -369,20 +485,17 @@ pub fn path_row(
     let action = |label, href| ActionLink { label, href };
     let actions = match view {
         PathView::Tree => vec![action("History", path_route(repo, "log", rev, path))],
-        PathView::Blob => {
-            let mut actions = vec![
-                action("History", path_route(repo, "log", rev, path)),
-                action("Raw", path_route(repo, "raw", rev, path)),
-            ];
-            if !crate::data::git::is_preview_path(path) {
-                actions.push(action("Diff", path_route(repo, "diff", rev, path)));
-            }
-            actions.push(action(
-                "Blob",
-                query(&path_route(repo, "blob", rev, path), &[("view", "code")]),
-            ));
-            actions
-        }
+        PathView::Blob => vec![
+            action("History", path_route(repo, "log", rev, path)),
+            action("Raw", path_route(repo, "raw", rev, path)),
+            action("Blob", path_route(repo, "blob", rev, path)),
+        ],
+        PathView::Preview => vec![
+            action("History", path_route(repo, "log", rev, path)),
+            action("Raw", path_route(repo, "raw", rev, path)),
+            action("Blob", path_route(repo, "blob", rev, path)),
+            action("Preview", path_route(repo, "preview", rev, path)),
+        ],
         PathView::Log => {
             let tree_path = if is_file {
                 parent_path(path)
@@ -411,6 +524,11 @@ pub fn path_row(
         ellipsis: crumbs.len() > 2,
         crumbs,
         actions,
-        current_action: if view == PathView::Log { "History" } else { "" },
+        current_action: match view {
+            PathView::Log => "History",
+            PathView::Blob => "Blob",
+            PathView::Preview => "Preview",
+            PathView::Tree => "",
+        },
     }
 }

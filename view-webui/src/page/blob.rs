@@ -1,214 +1,272 @@
 use askama::Template;
 use axum::{
     body::Body,
-    extract::{Path, Query, State},
-    http::header,
+    extract::{Path, State},
+    http::{HeaderMap, header},
     response::{Html, IntoResponse, Redirect, Response},
 };
-use serde::Deserialize;
 
 use super::{
-    ActionLink, PathView, RepoHeader, header_status, path_route, path_row,
-    repo_context_at_rev_for_repo, require_repo, split_tail,
+    ActionLink, PathView, RepoHeader, apply_cache_headers, etag_matches, header_status,
+    is_full_commit_hash, not_modified_response, path_route, path_row,
+    repo_context_at_rev_for_repo, require_repo, split_tail, weak_etag,
 };
-use crate::data::git::{can_preview, is_markdown, is_preview_path, render_preview};
-use crate::data::{BlobView, EntryKind, GitPort, RepositoryPort, RepositoryRecord, ResolvedRev};
-use crate::error::{AppError, DomainError};
+use crate::data::git::{PREVIEW_LIMIT, heavy_semaphore, is_preview_path};
+use crate::data::{BlobContent, BlobLookup, GitPort, PreviewLookup, RawBlobLookup};
+use crate::error::AppError;
 use crate::format::human_size;
 use crate::web::AppState;
-
-#[derive(Clone, Debug)]
-pub struct BlobPage {
-    pub repo: RepositoryRecord,
-    pub rev: ResolvedRev,
-    pub rev_name: String,
-    pub path: String,
-    pub blob: BlobView,
-}
 
 #[derive(Template)]
 #[template(path = "blob.html")]
 struct BlobTemplate {
-    preview_unavailable: bool,
-    preview_html: Option<String>,
+    too_large: bool,
     loc: usize,
     size: String,
     lines: Option<Vec<String>>,
     permalink: String,
-    download_href: String,
+    raw_href: String,
 }
 
-#[derive(Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum BlobViewMode {
-    #[default]
-    Preview,
-    Code,
-}
-
-#[derive(Default, Deserialize)]
-pub struct BlobQuery {
-    #[serde(default)]
-    view: BlobViewMode,
+#[derive(Template)]
+#[template(path = "preview.html")]
+struct PreviewTemplate {
+    size: String,
+    html: String,
 }
 
 pub async fn handler(
     State(state): State<AppState>,
     Path((repo_name, tail)): Path<(String, String)>,
-    input: Result<Query<BlobQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    async {
-        let repo = require_repo(&state, &repo_name).await?;
-        let Query(input) =
-            input.map_err(|_| AppError::bad_request("Invalid file view.", Some(repo.clone())))?;
-        let (rev, path) =
-            split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
-        let ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
-            .await
-            .map_err(|e| e.with_path(&rev, &path))?;
-        let kind = state
-            .git_port
-            .path_kind(
-                ctx.repo.path.clone(),
-                ctx.rev.commit_hash.clone(),
-                path.clone(),
-            )
-            .await
-            .map_err(|e| AppError::from_domain(e, Some(ctx.repo.clone())).with_path(&rev, &path))?;
-        if kind == Some(EntryKind::Tree) {
+    let repo = require_repo(&state, &repo_name).await?;
+    let (rev, path) = split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
+    let ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
+        .await
+        .map_err(|e| e.with_path(&rev, &path))?;
+
+    let immutable = is_full_commit_hash(&ctx.rev.input);
+    let etag = weak_etag(&state, "blob", &ctx.rev.commit_hash, None);
+    if etag_matches(&headers, &etag) {
+        return Ok(not_modified_response(&etag, immutable, false));
+    }
+
+    let lookup = state
+        .git_port
+        .read_blob_view(
+            ctx.repo.path.clone(),
+            ctx.rev.commit_hash.clone(),
+            path.clone(),
+        )
+        .await
+        .map_err(|e| AppError::from_domain(e, Some(ctx.repo.clone())).with_path(&rev, &path))?;
+
+    let content = match lookup {
+        BlobLookup::Tree => {
             return Ok(
                 Redirect::temporary(&path_route(&repo_name, "tree", &rev, &path)).into_response(),
             );
         }
-        if kind == Some(EntryKind::Commit) {
+        BlobLookup::Submodule => {
             return Err(AppError::not_found(
                 "This path is a submodule, not a file in this repository.",
                 Some(ctx.repo),
             )
             .with_path(&rev, &path));
         }
-        let page = load(
-            &state.repo_port,
-            &state.git_port,
-            &repo_name,
-            &rev,
+        BlobLookup::Blob(content) => content,
+    };
+
+    let previewable = is_preview_path(&path)
+        && matches!(&content, BlobContent::Text { size, .. } if *size <= PREVIEW_LIMIT);
+
+    let (too_large, loc, size, lines) = match content {
+        BlobContent::Text { size, lines } => {
+            let loc = lines.len();
+            let rendered = render_lines(
+                &path,
+                size,
+                lines,
+                crate::config::current().site.highlight_size_limit(),
+            )
+            .await?;
+            (false, loc, size, Some(rendered))
+        }
+        BlobContent::Binary { size } => (false, 0, size, None),
+        BlobContent::TooLarge { size } => (true, 0, size, None),
+    };
+
+    let body = {
+        let _timer = crate::debug_timing::start("render.body");
+        BlobTemplate {
+            too_large,
+            loc,
+            size: human_size(size as u64),
+            lines,
+            permalink: path_route(&ctx.repo.name, "blob", &ctx.rev.commit_hash, &path),
+            raw_href: path_route(&ctx.repo.name, "raw", &ctx.rev.commit_hash, &path),
+        }
+        .render()
+        .map_err(AppError::internal)?
+    };
+
+    let mut header = RepoHeader::new(&ctx.repo.name);
+    header.status = Some(header_status(
+        &ctx.repo.name,
+        &ctx.rev,
+        &path,
+        PathView::Blob,
+    ));
+    let mut row = path_row(&ctx.repo, &ctx.rev.input, &path, true, PathView::Blob);
+    if previewable {
+        row.actions.push(ActionLink {
+            label: "Preview",
+            href: path_route(&ctx.repo.name, "preview", &ctx.rev.input, &path),
+        });
+    }
+    header.path = Some(row);
+
+    let html = super::render(&format!("{} - {}", ctx.repo.name, path), Some(&header), body)?;
+    let mut response = Html(html).into_response();
+    apply_cache_headers(&mut response, &etag, immutable, false);
+    Ok(response)
+}
+
+pub async fn preview_handler(
+    State(state): State<AppState>,
+    Path((repo_name, tail)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let repo = require_repo(&state, &repo_name).await?;
+    let (rev, path) = split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
+    let ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
+        .await
+        .map_err(|e| e.with_path(&rev, &path))?;
+
+    let immutable = is_full_commit_hash(&ctx.rev.input);
+    let etag = weak_etag(&state, "preview", &ctx.rev.commit_hash, None);
+    if etag_matches(&headers, &etag) {
+        return Ok(not_modified_response(&etag, immutable, false));
+    }
+
+    let lookup = state
+        .git_port
+        .read_preview(
+            ctx.repo.path.clone(),
+            ctx.rev.clone(),
+            ctx.repo.name.clone(),
             path.clone(),
         )
         .await
         .map_err(|e| AppError::from_domain(e, Some(ctx.repo.clone())).with_path(&rev, &path))?;
-        let previewable = can_preview(&page.blob.bytes, &page.path);
-        let preview_html = if previewable && input.view == BlobViewMode::Preview {
-            let _timer = crate::debug_timing::start("render.preview");
-            let bytes = page.blob.bytes.clone();
-            let repo = page.repo.name.clone();
-            let rev = page.rev_name.clone();
-            let path = page.path.clone();
-            tokio::task::spawn_blocking(crate::debug_timing::bind_context(move || {
-                render_preview(&bytes, &repo, &rev, &path)
-            }))
-            .await
-            .map_err(AppError::internal)?
-        } else {
-            None
-        };
-        // Keep source anchors in preview responses: URL fragments are not sent to the server.
-        let lines = render_lines(&page, crate::config::current().site.highlight_size_limit()).await;
-        let current_action = if preview_html.is_some() {
-            "Preview"
-        } else {
-            "Blob"
-        };
-        let content = render_body(&page, lines, previewable, preview_html)?;
-        let raw_href = path_route(&page.repo.name, "raw", &page.rev_name, &page.path);
-        let mut header = RepoHeader::new(&page.repo.name);
-        header.status = Some(header_status(
-            &page.repo.name,
-            &page.rev,
-            &page.path,
-            PathView::Blob,
-        ));
-        let mut path = path_row(&page.repo, &page.rev_name, &page.path, true, PathView::Blob);
-        if page.blob.text_lines.is_none() {
-            path.actions.retain(|action| action.label != "Diff");
-        }
-        if previewable {
-            path.actions.push(ActionLink {
-                label: "Preview",
-                href: path_route(&page.repo.name, "blob", &page.rev_name, &page.path),
-            });
-        }
-        path.current_action = current_action;
-        header.path = Some(path);
-        let alternate = page.blob.text_lines.as_ref().map(|_| {
-            (
-                if is_markdown(&page.path) {
-                    raw_href.as_str()
-                } else {
-                    ""
-                },
-                raw_href.as_str(),
-            )
-        });
-        super::render(
-            &format!("{} - {}", page.repo.name, page.path),
-            Some(&header),
-            alternate,
-            content,
-        )
-        .map(|html| Html(html).into_response())
-    }
-    .await
-}
 
-#[derive(Default, Deserialize)]
-pub struct RawQuery {
-    download: Option<u8>,
+    let (size, preview_html) = match lookup {
+        PreviewLookup::Tree => {
+            return Ok(
+                Redirect::temporary(&path_route(&repo_name, "tree", &rev, &path)).into_response(),
+            );
+        }
+        PreviewLookup::Submodule => {
+            return Err(AppError::not_found(
+                "This path is a submodule, not a file in this repository.",
+                Some(ctx.repo),
+            )
+            .with_path(&rev, &path));
+        }
+        PreviewLookup::NotPreviewable => {
+            return Ok(
+                Redirect::temporary(&path_route(&repo_name, "blob", &rev, &path)).into_response(),
+            );
+        }
+        PreviewLookup::Html { size, html } => (size, html),
+    };
+
+    let body = {
+        let _timer = crate::debug_timing::start("render.body");
+        PreviewTemplate {
+            size: human_size(size as u64),
+            html: preview_html,
+        }
+        .render()
+        .map_err(AppError::internal)?
+    };
+
+    let mut header = RepoHeader::new(&ctx.repo.name);
+    header.status = Some(header_status(
+        &ctx.repo.name,
+        &ctx.rev,
+        &path,
+        PathView::Preview,
+    ));
+    header.path = Some(path_row(
+        &ctx.repo,
+        &ctx.rev.input,
+        &path,
+        true,
+        PathView::Preview,
+    ));
+
+    let html = super::render(&format!("{} - {}", ctx.repo.name, path), Some(&header), body)?;
+    let mut response = Html(html).into_response();
+    apply_cache_headers(&mut response, &etag, immutable, false);
+    Ok(response)
 }
 
 pub async fn raw_blob(
     State(state): State<AppState>,
     Path((repo_name, tail)): Path<(String, String)>,
-    query: Result<Query<RawQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    async {
-        let repo = require_repo(&state, &repo_name).await?;
-        let Query(query) = query.map_err(|_| {
-            AppError::bad_request("Invalid download parameters.", Some(repo.clone()))
-        })?;
-        let (rev, path) = split_tail(&tail, true).map_err(|error| error.with_repo(repo.clone()))?;
-        let ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
-            .await
-            .map_err(|e| e.with_path(&rev, &path))?;
-        let blob = state
-            .git_port
-            .read_blob(ctx.repo.path.clone(), ctx.rev.commit_hash, path.clone())
-            .await
-            .map_err(|e| AppError::from_domain(e, Some(ctx.repo)).with_path(&rev, &path))?;
-        let content_type = raw_content_type(&blob.bytes, blob.text_lines.is_some());
-        let download = query.download == Some(1) || content_type == "application/octet-stream";
-        let disposition = if download {
-            format!(
-                "attachment; filename*=UTF-8''{}",
-                crate::url::segment(path.rsplit('/').next().unwrap_or("file")).replace(':', "%3A")
-            )
-        } else {
-            "inline".to_string()
-        };
-        Ok((
-            [
-                (header::CONTENT_TYPE, content_type.to_string()),
-                (header::CONTENT_DISPOSITION, disposition),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                (
-                    header::CONTENT_SECURITY_POLICY,
-                    "default-src 'none'; sandbox".to_string(),
-                ),
-            ],
-            Body::from(blob.bytes),
-        )
-            .into_response())
+    let repo = require_repo(&state, &repo_name).await?;
+    let (rev, path) = split_tail(&tail, true).map_err(|error| error.with_repo(repo.clone()))?;
+    let ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
+        .await
+        .map_err(|e| e.with_path(&rev, &path))?;
+
+    let immutable = is_full_commit_hash(&ctx.rev.input);
+    let etag = weak_etag(&state, "raw", &ctx.rev.commit_hash, None);
+    if etag_matches(&headers, &etag) {
+        return Ok(not_modified_response(&etag, immutable, false));
     }
-    .await
+
+    let lookup = state
+        .git_port
+        .read_raw_blob(ctx.repo.path.clone(), ctx.rev.commit_hash, path.clone())
+        .await
+        .map_err(|e| AppError::from_domain(e, Some(ctx.repo.clone())).with_path(&rev, &path))?;
+
+    let (bytes, is_text) = match lookup {
+        RawBlobLookup::Blob { bytes, is_text } => (bytes, is_text),
+        RawBlobLookup::Tree | RawBlobLookup::Submodule => {
+            return Err(AppError::not_found("path not found", Some(ctx.repo)).with_path(&rev, &path));
+        }
+    };
+
+    let content_type = raw_content_type(&bytes, is_text);
+    let disposition = if content_type == "application/octet-stream" {
+        format!(
+            "attachment; filename*=UTF-8''{}",
+            crate::url::segment(path.rsplit('/').next().unwrap_or("file")).replace(':', "%3A")
+        )
+    } else {
+        "inline".to_string()
+    };
+    let mut response = (
+        [
+            (header::CONTENT_TYPE, content_type.to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; sandbox".to_string(),
+            ),
+        ],
+        Body::from(bytes),
+    )
+        .into_response();
+    apply_cache_headers(&mut response, &etag, immutable, false);
+    Ok(response)
 }
 
 fn raw_content_type(bytes: &[u8], text: bool) -> &'static str {
@@ -227,45 +285,29 @@ fn raw_content_type(bytes: &[u8], text: bool) -> &'static str {
     }
 }
 
-pub async fn load<R: RepositoryPort, G: GitPort>(
-    repo_port: &R,
-    git_port: &G,
-    repo_name: &str,
-    rev_name: &str,
-    path: String,
-) -> Result<BlobPage, DomainError> {
-    let repo = repo_port
-        .get_repository(repo_name)
-        .await?
-        .ok_or(DomainError::RepoNotFound)?;
-    let rev = repo_port.resolve_rev(repo.id, rev_name).await?;
-    let blob = git_port
-        .read_blob(repo.path.clone(), rev.commit_hash.clone(), path.clone())
-        .await?;
-    Ok(BlobPage {
-        repo,
-        rev,
-        rev_name: rev_name.to_string(),
-        path,
-        blob,
-    })
-}
-
 /// Highlighted or HTML-escaped lines, ready for the template's `|safe`.
-/// Highlighting is CPU-bound, so it runs on the blocking pool like the git calls.
-async fn render_lines(page: &BlobPage, highlight_size_limit: i64) -> Option<Vec<String>> {
+/// Highlighting is CPU-bound, so it runs on the blocking pool under the heavy semaphore.
+async fn render_lines(
+    path: &str,
+    size: usize,
+    lines: Vec<String>,
+    highlight_size_limit: i64,
+) -> Result<Vec<String>, AppError> {
     let _timer = crate::debug_timing::start("render.source");
-    let lines = page.blob.text_lines.clone()?;
-    if !crate::highlight::within_size_limit(page.blob.size, highlight_size_limit) {
-        return Some(escape_lines(&lines));
+    if !crate::highlight::within_size_limit(size, highlight_size_limit) {
+        return Ok(escape_lines(&lines));
     }
-    let path = page.path.clone();
+    let _permit = heavy_semaphore()
+        .acquire()
+        .await
+        .map_err(AppError::internal)?;
+    let path = path.to_string();
     let highlighted = tokio::task::spawn_blocking(crate::debug_timing::bind_context(move || {
         crate::highlight::highlight_lines(&path, &lines).unwrap_or_else(|| escape_lines(&lines))
     }))
     .await
-    .expect("highlight task panicked");
-    Some(highlighted)
+    .map_err(AppError::internal)?;
+    Ok(highlighted)
 }
 
 fn escape_lines(lines: &[String]) -> Vec<String> {
@@ -273,31 +315,6 @@ fn escape_lines(lines: &[String]) -> Vec<String> {
         .iter()
         .map(|line| html_escape::encode_text(line).into_owned())
         .collect()
-}
-
-fn render_body(
-    page: &BlobPage,
-    lines: Option<Vec<String>>,
-    previewable: bool,
-    preview_html: Option<String>,
-) -> Result<String, AppError> {
-    let _timer = crate::debug_timing::start("render.body");
-    let raw_href = path_route(&page.repo.name, "raw", &page.rev.commit_hash, &page.path);
-    let mut permalink = path_route(&page.repo.name, "blob", &page.rev.commit_hash, &page.path);
-    if previewable {
-        permalink = crate::url::query(&permalink, &[("view", "code")]);
-    }
-    BlobTemplate {
-        preview_unavailable: is_preview_path(&page.path) && !previewable,
-        preview_html,
-        loc: page.blob.text_lines.as_ref().map_or(0, Vec::len),
-        size: human_size(page.blob.size as u64),
-        lines,
-        permalink,
-        download_href: crate::url::query(&raw_href, &[("download", "1")]),
-    }
-    .render()
-    .map_err(AppError::internal)
 }
 
 #[cfg(test)]

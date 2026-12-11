@@ -51,9 +51,18 @@ pub fn within_size_limit(size: usize, limit: i64) -> bool {
     limit < 0 || (limit > 0 && size <= limit as usize)
 }
 
+pub const MAX_HIGHLIGHT_LINE_CHARS: usize = 2000;
+
 /// Highlight source code as per-line HTML fragments using CSS classes.
-/// Returns None for unknown or plain-text file types so callers fall back to escaped text.
+/// Returns None for unknown, plain-text, or long-line (e.g. minified) files
+/// so callers fall back to escaped text.
 pub fn highlight_lines(path: &str, lines: &[String]) -> Option<Vec<String>> {
+    if lines
+        .iter()
+        .any(|line| line.len() > MAX_HIGHLIGHT_LINE_CHARS && line.chars().count() > MAX_HIGHLIGHT_LINE_CHARS)
+    {
+        return None;
+    }
     let set = syntax_set();
     let name = path.rsplit('/').next().unwrap_or(path);
     let syntax = set.find_syntax_by_extension(name).or_else(|| {

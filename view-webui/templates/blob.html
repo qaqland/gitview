@@ -1,11 +1,4 @@
-<p class="meta">{% if lines.is_some() %}{{ loc }} lines · {% else %}Binary file · {% endif %}{{ size }}</p>
-{% if preview_unavailable %}<p class="muted">Preview unavailable (binary, non-UTF-8, or larger than 256 KiB).</p>{% endif %}
-<div class="blob-content{% if preview_html.is_some() %} has-preview{% endif %}">
-{% if let Some(html) = preview_html %}
-<div class="preview-view">
-<div class="readme">{{ html|safe }}</div>
-</div>
-{% endif %}
+<p class="meta">{% if lines.is_some() %}{{ loc }} lines · {% else if too_large %}Large file · {% else %}Binary file · {% endif %}{{ size }}</p>
 <div class="source-view">
 {% if let Some(lines) = lines %}
 <div class="scroll-x" tabindex="0" role="region" aria-label="Source code"><table class="code"><tbody>
@@ -14,8 +7,9 @@
 {% endfor %}
 </tbody></table></div>
 {% if lines.is_empty() %}<p class="muted">This file is empty.</p>{% endif %}
+{% else if too_large %}
+<p class="muted">This file is larger than 1 MiB and cannot be displayed as HTML. <a href="{{ raw_href }}">View raw file</a></p>
 {% else %}
-<p class="muted">Binary content cannot be displayed as text. <a href="{{ download_href }}">Download file</a></p>
+<p class="muted">Binary content can't be displayed as text. <a href="{{ raw_href }}" download>Download file</a></p>
 {% endif %}
-</div>
 </div>
