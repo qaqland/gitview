@@ -39,15 +39,15 @@ fmt:
 
 build: _build-index _build-query _build-webui _build-genrepo _build-syncer
 
-# Install view-index and view-webui.
-install: _build-index _build-webui
+# Install the binaries from `just build`.
+install:
     install -Dm755 view-index/build/view-index '{{bindir}}/view-index'
     install -Dm755 view-webui/target/release/view-webui '{{bindir}}/view-webui'
 
-install-query: _build-query
+install-query:
     install -Dm755 view-query/target/release/view-query '{{bindir}}/view-query'
 
-install-syncer: _build-syncer
+install-syncer:
     install -Dm755 view-utils/syncer/syncer '{{bindir}}/syncer'
 
 # Regenerated every time: it takes well under a second.
