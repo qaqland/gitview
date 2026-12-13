@@ -49,16 +49,17 @@ libgit = declare_dependency(
 
 deps = [dependency('sqlite3'), dependency('zlib'), libgit]
 
-if get_option('test_hooks')
-    add_project_arguments(
-        '-DVIEW_INDEX_TEST',
-        language: 'c',
-    )
-endif
-
 exe = executable(
     'view-index',
     'view-index.c',
     dependencies: deps,
     install: true,
+)
+
+# With the VIEW_INDEX_TEST_* hooks; never install.
+exe_test = executable(
+    'view-index-test',
+    'view-index.c',
+    c_args: '-DVIEW_INDEX_TEST',
+    dependencies: deps,
 )

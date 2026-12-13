@@ -14,4 +14,4 @@ No configuration file is required. To customize the site, copy [gitview.example.
 
 ## Tests
 
-Run `cargo test --locked` from `view-webui/`. If the shared fixtures are missing, prepare them once with `make -C ../maketmpbin repo`.
+Run `cargo test --locked` from `view-webui/`. If the shared fixtures are missing, prepare them once with `just fixtures` at the top.

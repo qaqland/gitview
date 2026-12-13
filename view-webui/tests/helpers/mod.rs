@@ -10,11 +10,11 @@ use axum::{
 };
 use tower::ServiceExt;
 
-pub const FIXTURE_DB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../maketmpbin/fixtures.db");
+pub const FIXTURE_DB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../view-utils/build/fixtures.db");
 
 pub fn state(db: &str, config: AppConfig) -> AppState {
     let repo = SqliteRepository::new(db)
-        .expect("open fixture database (prepare it with `make -C maketmpbin repo`)");
+        .expect("open fixture database (prepare it with `just fixtures` at the top)");
     AppState::new(repo, GitRepository::new(), config)
 }
 

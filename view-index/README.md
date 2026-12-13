@@ -13,6 +13,9 @@ meson setup build
 meson compile -C build
 ```
 
+This also builds `view-index-test`, the same program with crash/pause hooks
+for the tests in `view-utils/tests`; never install it.
+
 ## Usage
 
 ```sh
