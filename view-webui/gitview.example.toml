@@ -5,8 +5,22 @@ bind = "127.0.0.1:3000"
 
 [site]
 title = "My projects"
+description = "Personal projects and Git mirrors."
 css = "static/view.css" # Omit to use the built-in stylesheet.
 highlight-size-limit = 256 # KiB; 0 disables, negative means unlimited.
+
+# Optional links appear in this order on the repository list.
+[[site.links]]
+label = "Website"
+url = "https://example.org"
+
+[[site.links]]
+label = "Issues"
+url = "https://example.org/issues"
+
+[[site.links]]
+label = "Source"
+url = "/linux"
 
 [defaults]
 description = "Git repository"

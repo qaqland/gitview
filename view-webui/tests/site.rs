@@ -126,6 +126,13 @@ async fn titles_descriptions_and_links() {
         r#"
         [site]
         title = "my <git>"
+        description = "  my <intro>  "
+        [[site.links]]
+        label = "Issues & bugs"
+        url = "https://example.org/issues?a=1&b=2"
+        [[site.links]]
+        label = "Linux"
+        url = "/linux"
         [defaults]
         description = "default text"
         clone-url = "https://git.example.org/{name}.git"
@@ -136,12 +143,19 @@ async fn titles_descriptions_and_links() {
     let list = site.ok("/").await;
     assert!(list.contains("<title>my &lt;git&gt;</title>"));
     assert!(list.contains("<td>default text</td>"));
+    assert!(list.contains(">my &lt;intro&gt;</div>"));
+    assert!(
+        list.contains(r#"<a href="https://example.org/issues?a=1&amp;b=2">Issues &amp; bugs</a>"#)
+    );
+    assert!(list.contains(r#"<a href="/linux">Linux</a>"#));
     let root = site.ok("/paths/-/tree/main").await;
+    assert!(!root.contains("my &lt;intro&gt;"));
     assert!(root.contains("default text"));
     assert!(root.contains("href=\"https://example.org/paths\""));
     assert!(root.contains("https://git.example.org/paths.git"));
     let error = html(&site.app, "/missing", StatusCode::NOT_FOUND).await;
     assert!(error.contains("my &lt;git&gt;"));
+    assert!(!error.contains("Site links"));
 }
 
 #[tokio::test]

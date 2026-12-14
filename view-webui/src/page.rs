@@ -101,6 +101,8 @@ pub struct RepoContext {
 #[template(path = "header.html")]
 struct HeaderTemplate<'a> {
     site_title: &'a str,
+    site_description: &'a str,
+    site_links: &'a [config::SiteLink],
     header: Option<&'a RepoHeader>,
 }
 
@@ -135,14 +137,36 @@ pub fn render(
     header: Option<&RepoHeader>,
     content_html: String,
 ) -> Result<String, AppError> {
+    let config = config::current();
+    let header = HeaderTemplate {
+        site_title: config.site.title(),
+        site_description: "",
+        site_links: &[],
+        header,
+    };
+    render_page(title, header, content_html)
+}
+
+/// The repository list, the only page with the site introduction.
+pub fn render_home(title: &str, content_html: String) -> Result<String, AppError> {
+    let config = config::current();
+    let header = HeaderTemplate {
+        site_title: config.site.title(),
+        site_description: config.site.site_description(),
+        site_links: config.site.links(),
+        header: None,
+    };
+    render_page(title, header, content_html)
+}
+
+fn render_page(
+    title: &str,
+    header: HeaderTemplate<'_>,
+    content_html: String,
+) -> Result<String, AppError> {
     let header_html = {
         let _timer = debug_timing::start("render.header");
-        HeaderTemplate {
-            site_title: config::current().site.title(),
-            header,
-        }
-        .render()
-        .map_err(AppError::internal)?
+        header.render().map_err(AppError::internal)?
     };
     let page = PageTemplate {
         title: title.to_string(),

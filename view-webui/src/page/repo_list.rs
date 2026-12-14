@@ -63,7 +63,7 @@ pub async fn handler(
     }
     let title = config.site.title();
     let content = render_body(&rows, title)?;
-    let html = super::render(title, None, content)?;
+    let html = super::render_home(title, content)?;
     let mut response = Html(html).into_response();
     response
         .headers_mut()

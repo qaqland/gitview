@@ -24,5 +24,18 @@
     {% endif %}
   </div>
   {% endif %}
+  {% else if !site_description.is_empty() || !site_links.is_empty() %}
+  <div class="path-head">
+    {% if !site_description.is_empty() %}
+    <div class="repo-description">{{ site_description }}</div>
+    {% endif %}
+    {% if !site_links.is_empty() %}
+    <nav class="actions" aria-label="Site links">
+      {% for link in site_links %}
+      <a href="{{ link.url }}">{{ link.label }}</a>{% if !loop.last %}<span class="dot">·</span>{% endif %}
+      {% endfor %}
+    </nav>
+    {% endif %}
+  </div>
   {% endif %}
 </header>

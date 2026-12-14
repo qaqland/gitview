@@ -87,8 +87,50 @@ struct ServerTable {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct SiteTable {
     title: Option<String>,
+    description: String,
+    links: Vec<SiteLink>,
     css: Option<PathBuf>,
     highlight_size_limit: Option<KibiBytes>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SiteLink {
+    #[serde(deserialize_with = "link_label")]
+    pub label: String,
+    #[serde(deserialize_with = "link_url")]
+    pub url: String,
+}
+
+fn link_label<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    let label = String::deserialize(de)?;
+    if label.trim().is_empty() {
+        return Err(serde::de::Error::custom("site link label is empty"));
+    }
+    Ok(label)
+}
+
+/// Written verbatim into `href`, so only schemes that cannot run script.
+fn link_url<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    let url = String::deserialize(de)?;
+    // `//host` and `/\host` leave the site.
+    let local = url
+        .strip_prefix('/')
+        .is_some_and(|path| !path.starts_with(['/', '\\']));
+    let external =
+        url::Url::parse(&url).is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"));
+    // The parser drops tabs and newlines that a browser would keep.
+    if (local || external) && !url.contains(char::is_control) {
+        Ok(url)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "invalid URL {url:?}, expected http://, https://, mailto: or /path"
+        )))
+    }
+}
+
+fn optional_link_url<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    link_url(de).map(Some)
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -105,6 +147,7 @@ struct RepoTable {
     description: Option<String>,
     default_ref: Option<RefName>,
     hide: Option<bool>,
+    #[serde(deserialize_with = "optional_link_url")]
     homepage: Option<String>,
     clone_url: Option<String>,
 }
@@ -182,6 +225,14 @@ impl SiteConfig {
 
     pub fn title(&self) -> &str {
         self.site.title.as_deref().unwrap_or("projects")
+    }
+
+    pub(crate) fn site_description(&self) -> &str {
+        self.site.description.trim()
+    }
+
+    pub(crate) fn links(&self) -> &[SiteLink] {
+        &self.site.links
     }
 
     /// Replaces the built-in stylesheet; re-read per request.
@@ -351,18 +402,50 @@ mod tests {
             "[site]\ntitle = 1",
             "[defaults]\ndefault-ref = \"main\"",
             "[defaults]\nhomepage = \"https://example.org\"",
+            "[repos.\"x\"]\nhomepage = \"javascript:alert(1)\"",
             "[repos.\"x\"]\ndefault-ref = \"refs/notes/x\"",
             "[repos.\"x\"]\ndefault-ref = \"\"",
             "[repos.\"x\"]\ndefault-ref = \"refs/tags/\"",
             "[site]\nhighlight-size-limit = 9223372036854775807",
             "[server]\ncss = \"site.css\"",
             "[repos.\"x\"]\n[repos.\"x\"]",
+            "[[site.links]]\nurl = \"javascript:alert(1)\"\nlabel = \"x\"",
+            "[[site.links]]\nlabel = \"\"\nurl = \"/\"",
+            "[[site.links]]\nhref = \"/y\"",
         ] {
             let error = parse_error(text);
             assert!(error.contains("line 2"), "{text}: {error}");
         }
         // An unquoted dot nests tables instead of naming "foo.bar".
         parse_error("[repos.foo.bar]\nhide = true");
+    }
+
+    #[test]
+    fn site_links() {
+        for url in [
+            "https://example.org",
+            "http://x",
+            "mailto:a@b",
+            "/linux",
+            "/",
+        ] {
+            let config = parse(&format!("[[site.links]]\nlabel = \"x\"\nurl = {url:?}"));
+            assert_eq!(config.links()[0].url, url);
+        }
+        for url in [
+            "//evil",
+            "/\\evil",
+            "javascript:x",
+            "ftp://x",
+            "linux",
+            "/a\tb",
+            "",
+        ] {
+            let text = format!("[[site.links]]\nlabel = \"x\"\nurl = {url:?}");
+            assert!(parse_error(&text).contains("invalid URL"), "{url}");
+        }
+        let error = parse_error("[[site.links]]\nlabel = \" \"\nurl = \"/\"");
+        assert!(error.contains("label is empty"), "{error}");
     }
 
     #[test]
