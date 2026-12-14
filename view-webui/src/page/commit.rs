@@ -97,7 +97,10 @@ pub async fn handler(
             .map_err(|e| AppError::from_domain(e, Some(repo)))?;
         let mut response = (
             [
-                (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_TYPE,
+                    "text/plain; charset=utf-8".to_string(),
+                ),
                 (header::CONTENT_DISPOSITION, "inline".to_string()),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                 (
@@ -120,7 +123,10 @@ pub async fn handler(
             .map_err(|e| AppError::from_domain(e, Some(repo)))?;
         let mut response = (
             [
-                (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_TYPE,
+                    "text/plain; charset=utf-8".to_string(),
+                ),
                 (header::CONTENT_DISPOSITION, "inline".to_string()),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                 (

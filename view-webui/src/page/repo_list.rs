@@ -81,7 +81,9 @@ pub async fn load<R: RepositoryPort>(
             preferred.insert(name.to_string(), default_ref.to_string());
         }
     }
-    let repos = repo_port.list_repositories_with_head_time(preferred).await?;
+    let repos = repo_port
+        .list_repositories_with_head_time(preferred)
+        .await?;
 
     let visible: Vec<_> = repos
         .into_iter()

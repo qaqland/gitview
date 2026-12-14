@@ -111,7 +111,10 @@ pub fn router(state: AppState) -> Router {
         .route("/{repo}/-/tree", get(page::tree::default_handler))
         .route("/{repo}/-/tree/{*tail}", get(page::tree::handler))
         .route("/{repo}/-/blob/{*tail}", get(page::blob::handler))
-        .route("/{repo}/-/preview/{*tail}", get(page::blob::preview_handler))
+        .route(
+            "/{repo}/-/preview/{*tail}",
+            get(page::blob::preview_handler),
+        )
         .route("/{repo}/-/raw/{*tail}", get(page::blob::raw_blob))
         .route("/{repo}/-/log/{*tail}", get(page::history::handler))
         .route("/{repo}/-/commit/{hash}", get(page::commit::handler))

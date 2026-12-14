@@ -8,8 +8,8 @@ use axum::{
 
 use super::{
     ActionLink, PathView, RepoHeader, apply_cache_headers, etag_matches, header_status,
-    is_full_commit_hash, not_modified_response, path_route, path_row,
-    repo_context_at_rev_for_repo, require_repo, split_tail, weak_etag,
+    is_full_commit_hash, not_modified_response, path_route, path_row, repo_context_at_rev_for_repo,
+    require_repo, split_tail, weak_etag,
 };
 use crate::data::git::{PREVIEW_LIMIT, heavy_semaphore, is_preview_path};
 use crate::data::{BlobContent, BlobLookup, GitPort, PreviewLookup, RawBlobLookup};
@@ -127,7 +127,11 @@ pub async fn handler(
     }
     header.path = Some(row);
 
-    let html = super::render(&format!("{} - {}", ctx.repo.name, path), Some(&header), body)?;
+    let html = super::render(
+        &format!("{} - {}", ctx.repo.name, path),
+        Some(&header),
+        body,
+    )?;
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, immutable, false);
     Ok(response)
@@ -207,7 +211,11 @@ pub async fn preview_handler(
         PathView::Preview,
     ));
 
-    let html = super::render(&format!("{} - {}", ctx.repo.name, path), Some(&header), body)?;
+    let html = super::render(
+        &format!("{} - {}", ctx.repo.name, path),
+        Some(&header),
+        body,
+    )?;
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, immutable, false);
     Ok(response)
@@ -239,7 +247,9 @@ pub async fn raw_blob(
     let (bytes, is_text) = match lookup {
         RawBlobLookup::Blob { bytes, is_text } => (bytes, is_text),
         RawBlobLookup::Tree | RawBlobLookup::Submodule => {
-            return Err(AppError::not_found("path not found", Some(ctx.repo)).with_path(&rev, &path));
+            return Err(
+                AppError::not_found("path not found", Some(ctx.repo)).with_path(&rev, &path)
+            );
         }
     };
 

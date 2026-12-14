@@ -57,10 +57,9 @@ pub const MAX_HIGHLIGHT_LINE_CHARS: usize = 2000;
 /// Returns None for unknown, plain-text, or long-line (e.g. minified) files
 /// so callers fall back to escaped text.
 pub fn highlight_lines(path: &str, lines: &[String]) -> Option<Vec<String>> {
-    if lines
-        .iter()
-        .any(|line| line.len() > MAX_HIGHLIGHT_LINE_CHARS && line.chars().count() > MAX_HIGHLIGHT_LINE_CHARS)
-    {
+    if lines.iter().any(|line| {
+        line.len() > MAX_HIGHLIGHT_LINE_CHARS && line.chars().count() > MAX_HIGHLIGHT_LINE_CHARS
+    }) {
         return None;
     }
     let set = syntax_set();

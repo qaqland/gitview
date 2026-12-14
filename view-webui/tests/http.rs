@@ -42,7 +42,10 @@ async fn refs_and_directory_redirects_keep_the_browsing_context() {
         ("/refs/-/refs", "/refs/-/tree/main"),
         ("/refs/-/branches", "/refs/-/tree/branch-00001"),
         ("/refs/-/tags", "/refs/-/tree/tag/tag-00001"),
-        ("/refs/-/refs/blob/my.txt", "/refs/-/blob/branch-00001/my.txt"),
+        (
+            "/refs/-/refs/blob/my.txt",
+            "/refs/-/blob/branch-00001/my.txt",
+        ),
         (
             "/refs/-/refs/preview/my.txt",
             "/refs/-/preview/branch-00001/my.txt",

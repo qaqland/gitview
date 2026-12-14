@@ -214,12 +214,7 @@ pub fn is_full_commit_hash(rev: &str) -> bool {
     rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub fn weak_etag(
-    state: &AppState,
-    format: &str,
-    commit_hash: &str,
-    extra: Option<&str>,
-) -> String {
+pub fn weak_etag(state: &AppState, format: &str, commit_hash: &str, extra: Option<&str>) -> String {
     let ver = crate::VERSION;
     let config_gen = state.config_generation();
     match extra {
@@ -286,7 +281,9 @@ pub fn wants_plain_text(headers: &HeaderMap) -> bool {
             };
             let mut q = 1.0_f32;
             for param in parts {
-                if let Some(val) = param.strip_prefix("q=").or_else(|| param.strip_prefix("Q="))
+                if let Some(val) = param
+                    .strip_prefix("q=")
+                    .or_else(|| param.strip_prefix("Q="))
                     && let Ok(parsed) = val.trim().parse::<f32>()
                 {
                     q = parsed.clamp(0.0, 1.0);
@@ -309,16 +306,19 @@ pub fn wants_plain_text(headers: &HeaderMap) -> bool {
 pub fn tsv_field(value: &str) -> String {
     value
         .chars()
-        .map(|c| if matches!(c, '\t' | '\r' | '\n') { ' ' } else { c })
+        .map(|c| {
+            if matches!(c, '\t' | '\r' | '\n') {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
 pub fn plain_text_response(body: String, vary_accept: bool) -> Response {
-    let mut response = (
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        body,
-    )
-        .into_response();
+    let mut response =
+        ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response();
     if vary_accept {
         response
             .headers_mut()

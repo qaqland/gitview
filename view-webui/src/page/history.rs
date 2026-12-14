@@ -57,8 +57,8 @@ pub async fn handler(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let repo = require_repo(&state, &repo_name).await?;
-    let Query(query) =
-        query.map_err(|_| AppError::bad_request("Invalid history parameters.", Some(repo.clone())))?;
+    let Query(query) = query
+        .map_err(|_| AppError::bad_request("Invalid history parameters.", Some(repo.clone())))?;
     let (rev, path) = split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
     let path = (!path.is_empty()).then_some(path);
     let repo_ctx = repo_context_at_rev_for_repo(&state, repo, &rev)

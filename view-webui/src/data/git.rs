@@ -327,9 +327,10 @@ impl GitPort for GitRepository {
                 });
             }
 
-            let mut diff =
-                diff_for_paths(repo, parent_tree.as_ref(), &tree, Some(&changed_paths))?;
-            if !files_truncated && diff.deltas().len() <= DIFF_MAX_FILES && has_add_and_delete(&diff)
+            let mut diff = diff_for_paths(repo, parent_tree.as_ref(), &tree, Some(&changed_paths))?;
+            if !files_truncated
+                && diff.deltas().len() <= DIFF_MAX_FILES
+                && has_add_and_delete(&diff)
             {
                 diff.find_similar(None)?;
             }
@@ -437,7 +438,11 @@ impl GitPort for GitRepository {
         .await
     }
 
-    async fn commit_diff_raw(&self, repo_path: String, hash: String) -> Result<String, DomainError> {
+    async fn commit_diff_raw(
+        &self,
+        repo_path: String,
+        hash: String,
+    ) -> Result<String, DomainError> {
         let _permit = heavy_semaphore()
             .acquire()
             .await
@@ -472,7 +477,10 @@ impl GitPort for GitRepository {
             let date = rfc2822_time(author.when());
             let raw_message = commit.message().unwrap_or("");
             let (subject, body) = match raw_message.split_once('\n') {
-                Some((s, rest)) => (s.trim_end_matches('\r'), rest.trim_start_matches(['\r', '\n'])),
+                Some((s, rest)) => (
+                    s.trim_end_matches('\r'),
+                    rest.trim_start_matches(['\r', '\n']),
+                ),
                 None => (raw_message.trim_end_matches('\r'), ""),
             };
 
@@ -607,7 +615,7 @@ fn rfc2822_time(value: git2::Time) -> String {
                 .format(&time::format_description::well_known::Rfc2822)
                 .ok()
         })
-        .unwrap_or_else(| | "Thu, 01 Jan 1970 00:00:00 +0000".to_string())
+        .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 +0000".to_string())
 }
 
 fn blob_header_size(odb: &git2::Odb<'_>, oid: Oid) -> usize {

@@ -10,7 +10,10 @@ use axum::{
 };
 use tower::ServiceExt;
 
-pub const FIXTURE_DB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../view-utils/build/fixtures.db");
+pub const FIXTURE_DB: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../view-utils/build/fixtures.db"
+);
 
 pub fn state(db: &str, config: AppConfig) -> AppState {
     let repo = SqliteRepository::new(db)
