@@ -6,7 +6,7 @@
   <thead><tr><th scope="col">Commit</th><th scope="col">Subject</th><th scope="col">Author</th><th scope="col">Time (UTC)</th></tr></thead>
   <tbody>
   {% for entry in entries %}
-    <tr><td class="hash"><a href="{{ entry.href }}">{{ entry.short }}</a></td><td><a href="{{ entry.href }}">{{ entry.subject }}</a></td><td>{{ entry.author }}</td><td class="hash muted">{{ entry.time }}</td></tr>
+    <tr><td class="hash"><a href="{{ entry.href }}">{{ entry.short }}</a></td><td><a href="{{ entry.href }}">{{ entry.subject }}</a></td><td>{{ entry.author }}</td><td class="num muted">{{ entry.time }}</td></tr>
   {% endfor %}
   </tbody>
 </table></div>

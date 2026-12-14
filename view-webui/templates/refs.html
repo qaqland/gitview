@@ -7,7 +7,7 @@
   <thead><tr><th scope="col">Name</th><th scope="col">Commit</th><th scope="col">Time (UTC)</th></tr></thead>
   <tbody>
   {% for row in branches %}
-    <tr><td><a class="mono" href="{{ row.href }}">{{ row.name }}</a>{% if row.default %} <span class="mark">default</span>{% endif %}</td><td class="hash"><a href="{{ row.commit_href }}">{{ row.short }}</a></td><td class="hash muted">{{ row.time }}</td></tr>
+    <tr><td><a class="mono" href="{{ row.href }}">{{ row.name }}</a>{% if row.default %} <span class="mark">default</span>{% endif %}</td><td class="hash"><a href="{{ row.commit_href }}">{{ row.short }}</a></td><td class="num muted">{{ row.time }}</td></tr>
   {% endfor %}
   </tbody>
 </table></div>
@@ -20,7 +20,7 @@
   <thead><tr><th scope="col">Name</th><th scope="col">Commit</th><th scope="col">Time (UTC)</th></tr></thead>
   <tbody>
   {% for row in tags %}
-    <tr><td><a class="mono" href="{{ row.href }}">{{ row.name }}</a>{% if row.default %} <span class="mark">default</span>{% endif %}</td><td class="hash"><a href="{{ row.commit_href }}">{{ row.short }}</a></td><td class="hash muted">{{ row.time }}</td></tr>
+    <tr><td><a class="mono" href="{{ row.href }}">{{ row.name }}</a>{% if row.default %} <span class="mark">default</span>{% endif %}</td><td class="hash"><a href="{{ row.commit_href }}">{{ row.short }}</a></td><td class="num muted">{{ row.time }}</td></tr>
   {% endfor %}
   </tbody>
 </table></div>

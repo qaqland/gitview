@@ -2,8 +2,11 @@
 
 :root {
   --content-max-width: 68rem;
-  --font-mono: "JetBrains Mono", "IBM Plex Mono", "SFMono-Regular", monospace;
-  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  /* Tailwind's default stacks. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial,
+    sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
+    monospace;
   --bg: #fff;
   --bg-subtle: #f5f5f5;
   --text: #111;
@@ -154,6 +157,7 @@ footer {
 
 .muted { color: var(--text-muted); }
 .mono { font-family: var(--font-mono); }
+.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .hash {
   font-family: var(--font-mono);
   font-size: 12px;
@@ -298,11 +302,6 @@ section + section { margin-top: 1.5rem; }
 .changes-list td:first-child { min-width: 14rem; overflow-wrap: anywhere; }
 .changes-list td:last-child { white-space: nowrap; }
 
-.code-cell {
-  font-family: var(--font-mono);
-  white-space: pre;
-}
-
 /* Source code. */
 
 .code {
@@ -386,89 +385,66 @@ section + section { margin-top: 1.5rem; }
 .readme {
   font-family: var(--font-sans);
   font-size: 14px;
-  line-height: 1.7;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
-.readme h1 {
-  font-size: 1.5em;
-  padding-bottom: 0.25rem;
-  border-bottom: 1px solid var(--rule);
-}
-.readme h2 {
-  font-size: 1.25em;
-  padding-bottom: 0.2rem;
-  border-bottom: 1px solid var(--rule);
-}
-.readme h3 { font-size: 1.1em; }
-.readme h4 { font-size: 1em; }
-.readme h5, .readme h6 { font-size: 0.92em; color: var(--text-muted); }
+/* Uniform block gap, as in Gram's preview. */
+.readme * { margin-block: 0; }
+.readme > * + *,
+.readme li > * + *,
+.readme blockquote > * + * { margin-top: 0.75rem; }
 .readme h1, .readme h2, .readme h3,
 .readme h4, .readme h5, .readme h6 {
-  margin-top: 1.4rem;
-  margin-bottom: 0.6rem;
-  line-height: 1.35;
+  padding-block: 0.15rem 0.25rem;
+  font-weight: 600;
+  line-height: 1.25;
 }
-.readme > :first-child { margin-top: 0; }
-.readme > :last-child { margin-bottom: 0; }
-.readme p { margin-block: 0.65rem; }
-.readme ul { margin-block: 0.6rem; padding-left: 1.5rem; list-style: disc; }
-.readme ol { margin-block: 0.6rem; padding-left: 1.5rem; list-style: decimal; }
-.readme li + li { margin-top: 0.2rem; }
-.readme li > ul, .readme li > ol { margin-block: 0.25rem; }
+.readme h1 { font-size: 2em; }
+.readme h2 { font-size: 1.5em; }
+.readme h3 { font-size: 1.25em; }
+.readme h4 { font-size: 1em; }
+.readme h5 { font-size: 0.875em; }
+.readme h6 { font-size: 0.85em; color: var(--text-muted); }
+.readme ul { padding-left: 1.5rem; list-style: disc; }
+.readme ol { padding-left: 1.5rem; list-style: decimal; }
+.readme li + li { margin-top: 0.25rem; }
 .readme input[type="checkbox"] { margin-right: 0.4rem; vertical-align: middle; }
 .readme code {
   font-family: var(--font-mono);
-  font-size: 0.88em;
-  background: #eaecef;
-  border: 1px solid #d8dee4;
-  padding: 0.08em 0.35em;
-  border-radius: 3px;
+  font-size: 0.9em;
+  background: var(--bg-subtle);
+  padding: 0.1em 0.25em;
 }
 .readme pre {
-  margin-block: 0.75rem;
   overflow-x: auto;
   background: var(--bg-subtle);
-  border: 1px solid var(--rule);
-  padding: 0.65rem 0.75rem;
+  border-radius: 2px;
+  padding: 0.75rem;
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.5;
 }
-.readme pre code {
-  background: none;
-  border: 0;
-  padding: 0;
-  font-size: inherit;
-  border-radius: 0;
-}
+.readme pre code { background: none; padding: 0; font-size: inherit; }
 .readme img { max-width: 100%; }
 .readme table {
   display: block;
+  width: max-content;
   max-width: 100%;
-  margin-block: 0.75rem;
   overflow-x: auto;
+  border: 1px solid var(--rule);
+  border-radius: 2px;
   border-collapse: collapse;
-  font-size: 13px;
 }
-.readme th {
-  background: var(--bg-subtle);
-  font-weight: 600;
-}
-.readme th, .readme td { border: 1px solid var(--rule); padding: 0.3rem 0.6rem; }
-.readme blockquote {
-  margin-block: 0.75rem;
-  border-left: 3px solid var(--rule);
-  padding: 0.1rem 0.75rem;
-  color: var(--text-muted);
-}
-.readme hr { margin-block: 1.25rem; border: 0; border-top: 1px solid var(--rule); }
-.readme .footnotes {
-  margin-top: 1.5rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--rule);
-  font-size: 13px;
-  color: var(--text-muted);
-}
+.readme th, .readme td { padding: 0.3rem 0.6rem; }
+.readme th + th, .readme td + td { border-left: 1px solid var(--rule); }
+.readme tr + tr, .readme tbody tr:first-child { border-top: 1px solid var(--rule); }
+.readme th { background: var(--bg-subtle); font-weight: 600; }
+/* Leave column alignment to the align attribute. */
+.readme th:not([align]) { text-align: left; }
+.readme tbody tr:nth-child(even) { background: #fafafa; }
+.readme blockquote { border-left: 4px solid var(--rule); padding-left: 0.75rem; }
+.readme hr { border: 0; margin-block: 0.5rem; height: 2px; background: var(--rule); }
+.readme .footnotes { font-size: 13px; color: var(--text-muted); }
 .readme :target { background: var(--bg-subtle); }
 
 @media (min-width: 48rem) {
