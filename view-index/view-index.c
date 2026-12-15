@@ -1952,8 +1952,8 @@ main(int argc, char *const argv[])
 			mode |= MODE_LIST;
 			break;
 		case 'v':
-			printf("view-index %s (libgit.a %s)\n",
-			       GITVIEW_VERSION, git_version_string);
+			printf("view-index %s (libgit.a %s)\n", GITVIEW_VERSION,
+			       git_version_string);
 			return 0;
 		case 'h':
 			print_usage(stdout, argv[0]);
