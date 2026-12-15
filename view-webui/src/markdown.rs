@@ -9,7 +9,6 @@ impl comrak::adapters::HeadingAdapter for HeadingIds {
         &self,
         output: &mut dyn std::fmt::Write,
         heading: &comrak::adapters::HeadingMeta,
-        _sourcepos: Option<comrak::nodes::Sourcepos>,
     ) -> std::fmt::Result {
         let mut id = self.0.lock().unwrap().anchorize(&heading.content);
         if id.is_empty() {
