@@ -1,8 +1,10 @@
 use std::{env, net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, Result, anyhow, ensure};
+use axum::{ServiceExt, extract::Request};
 use getopts::Options;
 use tokio::net::TcpListener;
+use tower_http::normalize_path::NormalizePath;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 use app::config::{AppConfig, Cli};
@@ -77,7 +79,9 @@ async fn main() -> Result<()> {
 
     let listener = TcpListener::bind(bind).await?;
     tracing::info!(%bind, "listening");
-    axum::serve(listener, router(state))
+    // Outside the router: trimming must happen before route matching.
+    let app = NormalizePath::trim_trailing_slash(router(state));
+    axum::serve(listener, ServiceExt::<Request>::into_make_service(app))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())

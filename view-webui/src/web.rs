@@ -100,6 +100,7 @@ pub fn router(state: AppState) -> Router {
         .route("/llms.txt", get(llms_txt))
         .route("/static/view.css", get(css))
         .route("/{repo}", get(page::tree::default_handler))
+        .route("/{repo}/-", get(page::tree::default_handler))
         .route("/{repo}/-/refs", get(page::refs::handler))
         .route("/{repo}/-/refs/{mode}", get(page::refs::path_root_handler))
         .route(
