@@ -13,9 +13,9 @@ use crate::error::{AppError, DomainError};
 use crate::web::AppState;
 
 use super::{
-    PathView, apply_cache_headers, etag_matches, not_modified_response, path_header, path_route,
-    plain_text_response, repo_context_at_rev_for_repo, require_repo, split_tail, tsv_field,
-    wants_plain_text, weak_etag,
+    Layout, PathView, apply_cache_headers, etag_matches, not_modified_response, path_header,
+    path_route, plain_text_response, repo_context_at_rev_for_repo, require_repo, split_tail,
+    tsv_field, wants_plain_text, weak_etag,
 };
 
 #[derive(Clone, Debug)]
@@ -45,6 +45,7 @@ struct HistoryEntry {
 #[derive(Template)]
 #[template(path = "history.html")]
 struct HistoryTemplate {
+    layout: Layout,
     entries: Vec<HistoryEntry>,
     older_href: Option<String>,
     latest_href: String,
@@ -110,7 +111,6 @@ pub async fn handler(
         }
         plain_text_response(out, true)
     } else {
-        let content = render_body(&page, query.after.is_some())?;
         let path = page.path.as_deref().unwrap_or("");
         let header = path_header(
             &repo_ctx.repo,
@@ -120,12 +120,8 @@ pub async fn handler(
             page.current_kind,
             false,
         );
-        Html(super::render(
-            &format!("{} - History", repo_ctx.repo.name),
-            Some(&header),
-            content,
-        )?)
-        .into_response()
+        let layout = Layout::new(format!("{} - History", repo_ctx.repo.name), Some(header));
+        Html(render_page(&page, query.after.is_some(), layout)?).into_response()
     };
 
     apply_cache_headers(&mut response, &etag, false, true);
@@ -184,8 +180,11 @@ pub async fn load<R: RepositoryPort, G: GitPort>(
     })
 }
 
-fn render_body(page: &HistoryPageView, paginated: bool) -> Result<String, AppError> {
-    let _timer = crate::debug_timing::start("render.body");
+fn render_page(
+    page: &HistoryPageView,
+    paginated: bool,
+    layout: Layout,
+) -> Result<String, AppError> {
     let repo = &page.repo.name;
     let rev = &page.rev_name;
     let entries = page
@@ -206,7 +205,8 @@ fn render_body(page: &HistoryPageView, paginated: bool) -> Result<String, AppErr
             path_route(repo, "log", rev, page.path.as_deref().unwrap_or(""))
         )
     });
-    HistoryTemplate {
+    super::render(&HistoryTemplate {
+        layout,
         entries,
         older_href,
         latest_href: if paginated {
@@ -219,7 +219,5 @@ fn render_body(page: &HistoryPageView, paginated: bool) -> Result<String, AppErr
             .as_ref()
             .map(|path| format!("Log of {path}"))
             .unwrap_or_else(|| "Commit log".to_string()),
-    }
-    .render()
-    .map_err(AppError::internal)
+    })
 }

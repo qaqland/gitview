@@ -7,8 +7,9 @@ use axum::{
 };
 
 use super::{
-    PathView, apply_cache_headers, etag_matches, is_full_commit_hash, not_modified_response,
-    path_header, path_route, repo_context_at_rev_for_repo, require_repo, split_tail, weak_etag,
+    Layout, PathView, apply_cache_headers, etag_matches, is_full_commit_hash,
+    not_modified_response, path_header, path_route, repo_context_at_rev_for_repo, require_repo,
+    split_tail, weak_etag,
 };
 use crate::data::git::{PREVIEW_LIMIT, heavy_semaphore, is_preview_path};
 use crate::data::{BlobContent, BlobLookup, EntryKind, GitPort, PreviewLookup, RawBlobLookup};
@@ -19,6 +20,7 @@ use crate::web::AppState;
 #[derive(Template)]
 #[template(path = "blob.html")]
 struct BlobTemplate {
+    layout: Layout,
     too_large: bool,
     loc: usize,
     size: String,
@@ -30,6 +32,7 @@ struct BlobTemplate {
 #[derive(Template)]
 #[template(path = "preview.html")]
 struct PreviewTemplate {
+    layout: Layout,
     size: String,
     html: String,
 }
@@ -96,20 +99,6 @@ pub async fn handler(
         BlobContent::TooLarge { size } => (true, 0, size, None),
     };
 
-    let body = {
-        let _timer = crate::debug_timing::start("render.body");
-        BlobTemplate {
-            too_large,
-            loc,
-            size: human_size(size as u64),
-            lines,
-            permalink: path_route(&ctx.repo.name, "blob", &ctx.rev.commit_hash, &path),
-            raw_href: path_route(&ctx.repo.name, "raw", &ctx.rev.commit_hash, &path),
-        }
-        .render()
-        .map_err(AppError::internal)?
-    };
-
     let header = path_header(
         &ctx.repo,
         &ctx.rev,
@@ -118,12 +107,15 @@ pub async fn handler(
         Some(EntryKind::Blob),
         previewable,
     );
-
-    let html = super::render(
-        &format!("{} - {}", ctx.repo.name, path),
-        Some(&header),
-        body,
-    )?;
+    let html = super::render(&BlobTemplate {
+        layout: Layout::new(format!("{} - {}", ctx.repo.name, path), Some(header)),
+        too_large,
+        loc,
+        size: human_size(size as u64),
+        lines,
+        permalink: path_route(&ctx.repo.name, "blob", &ctx.rev.commit_hash, &path),
+        raw_href: path_route(&ctx.repo.name, "raw", &ctx.rev.commit_hash, &path),
+    })?;
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, immutable, false);
     Ok(response)
@@ -178,16 +170,6 @@ pub async fn preview_handler(
         PreviewLookup::Html { size, html } => (size, html),
     };
 
-    let body = {
-        let _timer = crate::debug_timing::start("render.body");
-        PreviewTemplate {
-            size: human_size(size as u64),
-            html: preview_html,
-        }
-        .render()
-        .map_err(AppError::internal)?
-    };
-
     let header = path_header(
         &ctx.repo,
         &ctx.rev,
@@ -196,12 +178,11 @@ pub async fn preview_handler(
         Some(EntryKind::Blob),
         true,
     );
-
-    let html = super::render(
-        &format!("{} - {}", ctx.repo.name, path),
-        Some(&header),
-        body,
-    )?;
+    let html = super::render(&PreviewTemplate {
+        layout: Layout::new(format!("{} - {}", ctx.repo.name, path), Some(header)),
+        size: human_size(size as u64),
+        html: preview_html,
+    })?;
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, immutable, false);
     Ok(response)

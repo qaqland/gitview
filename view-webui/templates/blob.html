@@ -1,15 +1,43 @@
-<p class="meta">{% if lines.is_some() %}{{ loc }} lines · {% else if too_large %}Large file · {% else %}Binary file · {% endif %}{{ size }}</p>
-<div class="source-view">
-{% if let Some(lines) = lines %}
-<div class="scroll-x" tabindex="0" role="region" aria-label="Source code"><table class="code"><tbody>
-{% for line in lines %}
-<tr id="L{{ loop.index }}"><td class="ln"><a href="{{ permalink }}#L{{ loop.index }}" aria-label="Permanent link to line {{ loop.index }}">{{ loop.index }}</a></td><td>{{ line|safe }}</td></tr>
-{% endfor %}
-</tbody></table></div>
-{% if lines.is_empty() %}<p class="muted">This file is empty.</p>{% endif %}
-{% else if too_large %}
-<p class="muted">This file is larger than 1 MiB and cannot be displayed as HTML. <a href="{{ raw_href }}">View raw file</a></p>
-{% else %}
-<p class="muted">Binary content can't be displayed as text. <a href="{{ raw_href }}" download>Download file</a></p>
-{% endif %}
-</div>
+{% extends "page.html" %}
+{%- block content %}
+  <p class="meta">
+    {%- if lines.is_some() -%}
+    {{ loc }} lines · {{ size }}
+    {%- else if too_large -%}
+    Large file · {{ size }}
+    {%- else -%}
+    Binary file · {{ size }}
+    {%- endif -%}
+  </p>
+  <div class="source-view">
+    {%- if let Some(lines) = lines %}
+    <div class="scroll-x" tabindex="0" role="region" aria-label="Source code">
+      <table class="code">
+        <tbody>
+          {%- for line in lines %}
+          <tr id="L{{ loop.index }}">{# -#}
+            <td class="ln"><a {# -#}
+              href="{{ permalink }}#L{{ loop.index }}" {# -#}
+              aria-label="Permanent link to line {{ loop.index }}">{{ loop.index }}</a></td>{# -#}
+            <td>{{ line|safe }}</td>{# -#}
+          </tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    {%- if lines.is_empty() %}
+    <p class="muted">This file is empty.</p>
+    {%- endif %}
+    {%- else if too_large %}
+    <p class="muted">
+      This file is larger than 1 MiB and cannot be displayed as HTML.
+      <a href="{{ raw_href }}">View raw file</a>
+    </p>
+    {%- else %}
+    <p class="muted">
+      Binary content can't be displayed as text.
+      <a href="{{ raw_href }}" download>Download file</a>
+    </p>
+    {%- endif %}
+  </div>
+{%- endblock %}

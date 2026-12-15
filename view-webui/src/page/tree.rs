@@ -13,7 +13,7 @@ use crate::error::{AppError, DomainError};
 use crate::web::AppState;
 
 use super::{
-    PathView, apply_cache_headers, etag_matches, is_full_commit_hash, join_path,
+    Layout, PathView, apply_cache_headers, etag_matches, is_full_commit_hash, join_path,
     not_modified_response, parent_path, path_header, path_route, plain_text_response,
     repo_context_at_rev_for_repo, require_repo, split_tail, tsv_field, wants_plain_text, weak_etag,
 };
@@ -39,6 +39,7 @@ struct TreeRow {
 #[derive(Template)]
 #[template(path = "tree.html")]
 struct TreeTemplate<'a> {
+    layout: Layout,
     parent_href: Option<String>,
     rows: Vec<TreeRow>,
     readme: Option<&'a ReadmeView>,
@@ -104,7 +105,6 @@ pub async fn handler(
         }
         plain_text_response(out, true)
     } else {
-        let content = render_body(&page)?;
         let header = path_header(
             &page.repo,
             &page.rev,
@@ -118,7 +118,7 @@ pub async fn handler(
         } else {
             format!("{} - Tree {}", page.repo.name, page.path)
         };
-        Html(super::render(&title, Some(&header), content)?).into_response()
+        Html(render_page(&page, Layout::new(title, Some(header)))?).into_response()
     };
 
     apply_cache_headers(&mut response, &etag, immutable, true);
@@ -151,8 +151,7 @@ pub async fn load<G: GitPort>(
     })
 }
 
-fn render_body(page: &TreePage) -> Result<String, AppError> {
-    let _timer = crate::debug_timing::start("render.body");
+fn render_page(page: &TreePage, layout: Layout) -> Result<String, AppError> {
     let repo_name = &page.repo.name;
     let rev = &page.rev_name;
     let path = &page.path;
@@ -189,7 +188,8 @@ fn render_body(page: &TreePage) -> Result<String, AppError> {
             }
         })
         .collect();
-    TreeTemplate {
+    super::render(&TreeTemplate {
+        layout,
         parent_href,
         rows,
         readme: page.readme.as_ref(),
@@ -205,7 +205,5 @@ fn render_body(page: &TreePage) -> Result<String, AppError> {
                 path_route(repo_name, op, rev, &readme.path)
             })
             .unwrap_or_default(),
-    }
-    .render()
-    .map_err(AppError::internal)
+    })
 }

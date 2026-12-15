@@ -3,16 +3,89 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ title }}</title>
-  <link rel="stylesheet" href="/static/view.css?v={{ version }}">
-  <link rel="help" type="text/plain" href="/llms.txt?v={{ version }}">
+  <title>{{ layout.title }}</title>
+  <link rel="stylesheet" href="/static/view.css?v={{ layout.version() }}">
+  <link rel="help" type="text/plain" href="/llms.txt?v={{ layout.version() }}">
 </head>
 <body>
-  <a class="skip-link" href="#content">Skip to content</a>
-{{ header_html|safe }}
-  <main id="content">
-{{ content_html|safe }}
-  </main>
-  <footer>{% if generated.is_empty() %}GitView {{ version }}{% else %}Generated in about {{ generated }}s by GitView {{ version }}{% endif %}</footer>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="site">
+  <div class="site-bar">
+    <span class="site-location">
+      <a href="/">{{ layout.site_title }}</a>
+      {%- if let Some(repo) = layout.header.repo %}
+      <span class="repo-name">
+        {%- if let Some(href) = repo.href -%}
+        <a href="{{ href }}">{{ repo.name }}</a>
+        {%- else -%}
+        {{ repo.name }}
+        {%- endif -%}
+      </span>
+      {%- if let Some(badge) = repo.badge %}
+      <span class="rev-badge">{{ badge }}</span>
+      {%- endif %}
+      {%- endif %}
+    </span>
+    {%- if !layout.header.links.is_empty() %}
+    <nav class="ext-links" aria-label="{{ layout.header.links_label }}">
+      <ul class="inline-list">
+        {%- for link in layout.header.links %}
+        <li><a href="{{ link.url }}">{{ link.label }}</a></li>
+        {%- endfor %}
+      </ul>
+    </nav>
+    {%- endif %}
+  </div>
+  {%- if layout.has_path_head() %}
+  <div class="path-head">
+    {%- if let Some(text) = layout.context_text() %}
+    <div class="context-text">{{ text }}</div>
+    {%- endif %}
+    {%- if let Some(path) = layout.context_path() %}
+    <nav class="crumbs" aria-label="Path">
+      <ol>
+        <li><a href="{{ path.root_href }}">{{ path.root_label }}</a></li>
+        {%- if path.ellipsis -%}
+        <li class="crumb-ellipsis" aria-hidden="true"><span class="sep">/</span><wbr>…</li>
+        {%- endif -%}
+        {%- for seg in path.segments -%}
+        <li{% if seg.mid %} class="crumb-mid"{% endif %}><span class="sep">/</span><wbr>
+          {%- if seg.current -%}
+          <span class="current" aria-current="location">{{ seg.label }}</span>
+          {%- else -%}
+          <a href="{{ seg.href }}">{{ seg.label }}</a>
+          {%- endif -%}
+        </li>
+        {%- endfor %}
+      </ol>
+    </nav>
+    {%- endif %}
+    {%- if !layout.header.actions.is_empty() %}
+    <nav class="actions" aria-label="Actions">
+      <ul class="inline-list">
+        {%- for action in layout.header.actions %}
+        {%- if let Some(href) = action.href %}
+        <li><a href="{{ href }}">{{ action.label }}</a></li>
+        {%- else %}
+        <li><span class="action-current" aria-current="page">{{ action.label }}</span></li>
+        {%- endif %}
+        {%- endfor %}
+      </ul>
+    </nav>
+    {%- endif %}
+  </div>
+  {%- endif %}
+</header>
+<main id="content">
+  {%- block content %}{% endblock %}
+</main>
+<footer>
+  {%- let generated = layout.generated() -%}
+  {%- if generated.is_empty() -%}
+  GitView {{ layout.version() }}
+  {%- else -%}
+  Generated in about {{ generated }}s by GitView {{ layout.version() }}
+  {%- endif -%}
+</footer>
 </body>
 </html>

@@ -91,6 +91,29 @@ a:focus-visible,
   outline-offset: 1px;
 }
 
+/* Keep decorative separators outside the links and attached to the next item. */
+
+.inline-list,
+.quick-refs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.45rem;
+}
+.inline-list > li,
+.quick-refs > li {
+  display: flex;
+  align-items: baseline;
+  column-gap: inherit;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inline-list > li + li::before,
+.quick-refs > li + li::before {
+  content: "·";
+  color: var(--text-muted);
+}
+
 /* Header: identity/links, dynamic context, internal actions. */
 
 header.site {
@@ -109,30 +132,31 @@ header.site {
   margin: 0 auto;
   padding: 0.5rem 1rem;
 }
-.site-bar .sep {
-  margin-inline: 0.4rem;
-  color: var(--text-muted);
-}
-.site-location {
+.site-location,
+.repo-name,
+.rev-badge {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.site-bar .rev-badge {
+.repo-name::before {
+  content: "/";
   color: var(--text-muted);
+}
+.rev-badge {
+  color: var(--text-muted);
+}
+.rev-badge::before {
+  content: "·";
 }
 
 .ext-links {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.1rem 0.45rem;
   font-size: 12px;
   color: var(--text-muted);
 }
 .ext-links a {
-  color: var(--text-muted);
-}
-.ext-links .dot {
   color: var(--text-muted);
 }
 
@@ -156,20 +180,14 @@ header.site {
   overflow-wrap: anywhere;
 }
 
-.crumbs ol {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: baseline;
-  min-width: 0;
+/* Inline items and literal slashes keep the visible path copyable as one string. */
+.crumbs {
+  overflow-wrap: anywhere;
 }
 .crumbs li {
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: inline;
 }
-.crumbs li + li::before {
-  content: "/";
+.crumbs .sep {
   margin-inline: 0.35rem;
   color: var(--text-muted);
 }
@@ -177,9 +195,8 @@ header.site {
   color: var(--text);
   font-weight: 600;
 }
-.crumb-ellipsis {
+.crumbs .crumb-ellipsis {
   display: none;
-  flex-shrink: 0;
   color: var(--text-muted);
 }
 
@@ -193,20 +210,17 @@ header.site {
 .actions a {
   color: var(--text-muted);
 }
-.actions .dot {
-  color: var(--text-muted);
-}
 .actions [aria-current="page"] {
   color: var(--text);
   font-weight: 600;
 }
 
 @media (max-width: 40rem) {
-  .crumb-mid {
+  .crumbs .crumb-mid {
     display: none;
   }
-  .crumb-ellipsis {
-    display: block;
+  .crumbs .crumb-ellipsis {
+    display: inline;
   }
 }
 
@@ -436,14 +450,8 @@ section + section {
 }
 
 .quick-refs {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
   gap: 0.2rem 0.5rem;
   margin-bottom: 0.75rem;
-}
-.quick-refs .dot {
-  color: var(--text-muted);
 }
 .quick-refs .all-refs {
   color: var(--text-muted);

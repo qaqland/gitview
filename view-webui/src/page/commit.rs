@@ -6,7 +6,7 @@ use axum::{
 };
 
 use super::{
-    ActionItem, apply_cache_headers, commit_header, etag_matches, is_full_commit_hash,
+    ActionItem, Layout, apply_cache_headers, commit_header, etag_matches, is_full_commit_hash,
     not_modified_response, require_repo, weak_etag,
 };
 use crate::data::{
@@ -50,6 +50,7 @@ struct Parent {
 #[derive(Template)]
 #[template(path = "commit.html")]
 struct CommitTemplate {
+    layout: Layout,
     commit: CommitInfo,
     parents: Vec<Parent>,
     message: String,
@@ -149,15 +150,14 @@ pub async fn handler(
         &page.diff.commit.hash,
         commit_actions(&page),
     );
-    let content = render_body(&page)?;
-    let html = super::render(
-        &format!(
+    let layout = Layout::new(
+        format!(
             "{} - {} - {}",
             page.repo.name, page.diff.commit.short_hash, page.diff.commit.subject
         ),
-        Some(&header_view),
-        content,
-    )?;
+        Some(header_view),
+    );
+    let html = render_page(&page, layout)?;
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, immutable, false);
     Ok(response)
@@ -201,8 +201,7 @@ fn commit_actions(page: &CommitPage) -> Vec<ActionItem> {
     actions
 }
 
-fn render_body(page: &CommitPage) -> Result<String, AppError> {
-    let _timer = crate::debug_timing::start("render.body");
+fn render_page(page: &CommitPage, layout: Layout) -> Result<String, AppError> {
     let repo = &page.repo.name;
     let diff = &page.diff;
     let c = &diff.commit;
@@ -254,7 +253,8 @@ fn render_body(page: &CommitPage) -> Result<String, AppError> {
             }
         })
         .collect();
-    CommitTemplate {
+    super::render(&CommitTemplate {
+        layout,
         commit: c.clone(),
         parents: c
             .parent_hashes
@@ -277,9 +277,7 @@ fn render_body(page: &CommitPage) -> Result<String, AppError> {
         patch_href: path_route(repo, "commit", &format!("{}.patch", c.hash), ""),
         files_truncated: diff.files_truncated,
         truncated: diff.truncated,
-    }
-    .render()
-    .map_err(AppError::internal)
+    })
 }
 
 pub(super) fn diff_line_class(line: &str) -> &'static str {

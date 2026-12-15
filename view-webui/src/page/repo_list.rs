@@ -14,7 +14,7 @@ use crate::error::{AppError, DomainError};
 use crate::format::utc_time_without_zone;
 use crate::web::AppState;
 
-use super::{plain_text_response, tsv_field, wants_plain_text};
+use super::{Layout, plain_text_response, tsv_field, wants_plain_text};
 
 #[derive(Clone, Debug)]
 pub struct RepoListRow {
@@ -35,6 +35,7 @@ struct RepoRow {
 #[derive(Template)]
 #[template(path = "repo_list.html")]
 struct RepoListTemplate<'a> {
+    layout: Layout,
     title: &'a str,
     rows: Vec<RepoRow>,
 }
@@ -62,8 +63,7 @@ pub async fn handler(
         return Ok(plain_text_response(out, true));
     }
     let title = config.site.title();
-    let content = render_body(&rows, title)?;
-    let html = super::render_home(title, content)?;
+    let html = render_page(&rows, title)?;
     let mut response = Html(html).into_response();
     response
         .headers_mut()
@@ -134,8 +134,7 @@ fn format_updated(row: &RepoListRow) -> String {
     }
 }
 
-fn render_body(rows: &[RepoListRow], title: &str) -> Result<String, AppError> {
-    let _timer = crate::debug_timing::start("render.body");
+fn render_page(rows: &[RepoListRow], title: &str) -> Result<String, AppError> {
     let rows = rows
         .iter()
         .map(|row| RepoRow {
@@ -145,9 +144,11 @@ fn render_body(rows: &[RepoListRow], title: &str) -> Result<String, AppError> {
             updated: format_updated(row),
         })
         .collect();
-    RepoListTemplate { title, rows }
-        .render()
-        .map_err(AppError::internal)
+    super::render(&RepoListTemplate {
+        layout: Layout::home(title),
+        title,
+        rows,
+    })
 }
 
 /// The repo's own description; `None` when empty or Git's placeholder.

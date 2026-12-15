@@ -1,32 +1,117 @@
-<section>
-  <h1>{{ commit.subject }}</h1>
-  <p class="meta"><span class="hash">{{ commit.short_hash }}</span> · {{ commit.author }} &lt;{{ commit.author_email }}&gt; · {{ commit.authored_at }}</p>
-  {% if !message.is_empty() %}<pre class="commit-message">{{ message }}</pre>{% endif %}
-  <dl class="meta-grid">
-    <dt>Commit</dt><dd class="mono">{{ commit.hash }}</dd>
-    <dt>Parents</dt><dd>{% for parent in parents %}{% if !loop.first %} · {% endif %}<a class="hash" href="{{ parent.href }}">{{ parent.short }}</a>{% endfor %}{% if parents.is_empty() %}None (initial commit){% endif %}</dd>
-  </dl>
-  {% if parents.len() > 1 %}<p class="muted">Merge commit. Changes below are compared with the first parent: {% for parent in parents %}{% if loop.first %}<a href="{{ parent.href }}">{{ parent.short }}</a>{% endif %}{% endfor %}.</p>{% endif %}
-</section>
-<section aria-labelledby="changes-title">
-  <h2 id="changes-title">Changes</h2>
-  <p>{{ files_changed }}{% if files_truncated %}+{% endif %} files changed · <span class="diff-add">+{{ insertions }}</span> <span class="diff-del">−{{ deletions }}</span></p>
-  {% if files.is_empty() %}<p class="muted">No file changes.</p>{% else %}
-  <div class="scroll-x"><table class="list changes-list">
-    <thead><tr><th scope="col">File</th><th scope="col">Status</th><th scope="col">Add</th><th scope="col">Del</th></tr></thead>
-    <tbody>
-    {% for file in files %}
-      <tr><td class="mono"><a href="#{{ file.anchor }}">{% if let Some(old_path) = file.old_path %}{{ old_path }} → {% endif %}{{ file.path }}</a></td><td>{{ file.status }}</td><td class="diff-add">+{{ file.additions }}</td><td class="diff-del">−{{ file.deletions }}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table></div>
-  {% endif %}
-</section>
-{% if truncated %}<p class="notice">This diff is truncated for display (limits: 100 files, 1000 lines, 5000 chars/line, 1 MiB/file). Download the complete <a href="{{ diff_href }}">.diff</a> or <a href="{{ patch_href }}">.patch</a>.</p>{% endif %}
-{% for file in files %}
-<section id="{{ file.anchor }}" class="diff-section" aria-label="Diff for {{ file.path }}">
-  <div class="file-heading"><h2>{{ file.path }}</h2>{% if !file.blob_href.is_empty() %}<a href="{{ file.blob_href }}">{{ file.view_label }}</a>{% endif %}</div>
-  {% if !file.diff.is_empty() %}<div class="diff" tabindex="0" role="region" aria-label="Diff">{% for line in file.diff %}<div class="diff-line{% if !line.class.is_empty() %} {{ line.class }}{% endif %}">{{ line.text }}</div>{% endfor %}</div>{% endif %}
-  {% if file.is_binary %}<p class="muted">Binary file diff is not displayed.</p>{% else if file.too_large %}<p class="muted">File exceeds 1 MiB diff limit. Download <a href="{{ diff_href }}">.diff</a> or <a href="{{ patch_href }}">.patch</a>.</p>{% else if file.truncated %}<p class="muted">This diff is incomplete. Download <a href="{{ diff_href }}">.diff</a> or <a href="{{ patch_href }}">.patch</a>.</p>{% else if file.diff.is_empty() %}<p class="muted">No text diff is available for this file.</p>{% endif %}
-</section>
-{% endfor %}
+{% extends "page.html" %}
+{%- block content %}
+  <section>
+    <h1>{{ commit.subject }}</h1>
+    <p class="meta">
+      <span class="hash">{{ commit.short_hash }}</span> · {{ commit.author }}
+      &lt;{{ commit.author_email }}&gt; · {{ commit.authored_at }}
+    </p>
+    {%- if !message.is_empty() %}
+    <pre class="commit-message">{{ message }}</pre>
+    {%- endif %}
+    <dl class="meta-grid">
+      <dt>Commit</dt>
+      <dd class="mono">{{ commit.hash }}</dd>
+      <dt>Parents</dt>
+      {%- if parents.is_empty() %}
+      <dd>None (initial commit)</dd>
+      {%- else %}
+      <dd>
+        <ul class="inline-list">
+          {%- for parent in parents %}
+          <li><a class="hash" href="{{ parent.href }}">{{ parent.short }}</a></li>
+          {%- endfor %}
+        </ul>
+      </dd>
+      {%- endif %}
+    </dl>
+    {%- if parents.len() > 1 %}
+    <p class="muted">
+      Merge commit. Changes below are compared with the first parent:
+      {%- if let Some(first) = parents.first() %}
+      <a href="{{ first.href }}">{{ first.short }}</a>.
+      {%- endif %}
+    </p>
+    {%- endif %}
+  </section>
+  <section aria-labelledby="changes-title">
+    <h2 id="changes-title">Changes</h2>
+    <p>
+      {{ files_changed }}{% if files_truncated %}+{% endif %} files changed ·
+      <span class="diff-add">+{{ insertions }}</span>
+      <span class="diff-del">−{{ deletions }}</span>
+    </p>
+    {%- if files.is_empty() %}
+    <p class="muted">No file changes.</p>
+    {%- else %}
+    <div class="scroll-x">
+      <table class="list changes-list">
+        <thead>
+          <tr>
+            <th scope="col">File</th>
+            <th scope="col">Status</th>
+            <th scope="col">Add</th>
+            <th scope="col">Del</th>
+          </tr>
+        </thead>
+        <tbody>
+          {%- for file in files %}
+          <tr>
+            <td class="mono">
+              <a href="#{{ file.anchor }}">
+                {%- if let Some(old_path) = file.old_path %}{{ old_path }} → {% endif %}{{ file.path -}}
+              </a>
+            </td>
+            <td>{{ file.status }}</td>
+            <td class="diff-add">+{{ file.additions }}</td>
+            <td class="diff-del">−{{ file.deletions }}</td>
+          </tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    {%- endif %}
+  </section>
+  {%- if truncated %}
+  <p class="notice">
+    This diff is truncated for display (limits: 100 files, 1000 lines,
+    5000 chars/line, 1 MiB/file). Download the complete
+    <a href="{{ diff_href }}">.diff</a> or
+    <a href="{{ patch_href }}">.patch</a>.
+  </p>
+  {%- endif %}
+  {%- for file in files %}
+  <section id="{{ file.anchor }}" class="diff-section" aria-label="Diff for {{ file.path }}">
+    <div class="file-heading">
+      <h2>{{ file.path }}</h2>
+      {%- if !file.blob_href.is_empty() %}
+      <a href="{{ file.blob_href }}">{{ file.view_label }}</a>
+      {%- endif %}
+    </div>
+    {%- if !file.diff.is_empty() %}
+    <div class="diff" tabindex="0" role="region" aria-label="Diff">
+      {%- for line in file.diff %}
+      <div class="diff-line{% if !line.class.is_empty() %} {{ line.class }}{% endif %}">{{ line.text }}</div>
+      {%- endfor %}
+    </div>
+    {%- endif %}
+    {%- if file.is_binary %}
+    <p class="muted">Binary file diff is not displayed.</p>
+    {%- else if file.too_large %}
+    <p class="muted">
+      File exceeds 1 MiB diff limit. Download
+      <a href="{{ diff_href }}">.diff</a> or
+      <a href="{{ patch_href }}">.patch</a>.
+    </p>
+    {%- else if file.truncated %}
+    <p class="muted">
+      This diff is incomplete. Download
+      <a href="{{ diff_href }}">.diff</a> or
+      <a href="{{ patch_href }}">.patch</a>.
+    </p>
+    {%- else if file.diff.is_empty() %}
+    <p class="muted">No text diff is available for this file.</p>
+    {%- endif %}
+  </section>
+  {%- endfor %}
+{%- endblock %}

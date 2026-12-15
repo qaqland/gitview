@@ -136,35 +136,83 @@ pub struct RepoContext {
     pub rev: ResolvedRev,
 }
 
-#[derive(Template)]
-#[template(path = "header.html")]
-struct HeaderTemplate<'a> {
-    site_title: &'a str,
-    repo: Option<&'a RepoIdentity>,
-    links: &'a [config::Link],
-    links_label: &'a str,
-    context_text: Option<&'a str>,
-    context_path: Option<&'a PathContext>,
-    actions: &'a [ActionItem],
+/// Page frame read by `page.html`; every page template extends it.
+pub struct Layout {
+    title: String,
+    site_title: String,
+    header: PageHeader,
 }
 
-#[derive(Template)]
-#[template(path = "page.html")]
-struct PageTemplate {
-    title: String,
-    header_html: String,
-    content_html: String,
-    generated: String,
-    version: &'static str,
+impl Layout {
+    pub fn new(title: impl Into<String>, header: Option<PageHeader>) -> Self {
+        Self {
+            title: title.into(),
+            site_title: config::current().site.title().to_string(),
+            header: header.unwrap_or_default(),
+        }
+    }
+
+    /// The repository list, the only page with the site description and site links.
+    pub fn home(title: &str) -> Self {
+        let config = config::current();
+        let desc = config.site.site_description();
+        let header = PageHeader {
+            repo: None,
+            links: config.site.links().to_vec(),
+            links_label: "Site links",
+            context: (!desc.is_empty()).then(|| HeaderContext::Text(desc.to_string())),
+            actions: Vec::new(),
+        };
+        Self::new(title, Some(header))
+    }
+
+    fn context_text(&self) -> Option<&str> {
+        match &self.header.context {
+            Some(HeaderContext::Text(text)) if !text.is_empty() => Some(text),
+            _ => None,
+        }
+    }
+
+    fn context_path(&self) -> Option<&PathContext> {
+        match &self.header.context {
+            Some(HeaderContext::Path(path)) => Some(path),
+            _ => None,
+        }
+    }
+
+    fn has_path_head(&self) -> bool {
+        self.context_text().is_some()
+            || self.context_path().is_some()
+            || !self.header.actions.is_empty()
+    }
+
+    /// Called from the footer, after the content has rendered.
+    fn generated(&self) -> String {
+        debug_timing::request_elapsed()
+            .map(|elapsed| format!("{:.3}", elapsed.as_secs_f64()))
+            .unwrap_or_default()
+    }
+
+    fn version(&self) -> &'static str {
+        crate::VERSION
+    }
+}
+
+fn render(page: &impl Template) -> Result<String, AppError> {
+    let _timer = debug_timing::start("render");
+    page.render().map_err(AppError::internal)
 }
 
 #[derive(Template)]
 #[template(path = "indexing.html")]
-struct IndexingTemplate;
+struct IndexingTemplate {
+    layout: Layout,
+}
 
 #[derive(Template)]
 #[template(path = "error.html")]
 struct ErrorTemplate {
+    layout: Layout,
     status: u16,
     reason: String,
     message: String,
@@ -172,78 +220,6 @@ struct ErrorTemplate {
     root_href: String,
     refs_href: String,
     back_href: String,
-}
-
-pub fn render(
-    title: &str,
-    header: Option<&PageHeader>,
-    content_html: String,
-) -> Result<String, AppError> {
-    let config = config::current();
-    let (repo, links, links_label, context_text, context_path, actions) = match header {
-        Some(h) => {
-            let (context_text, context_path) = match &h.context {
-                Some(HeaderContext::Text(text)) if !text.is_empty() => (Some(text.as_str()), None),
-                Some(HeaderContext::Path(path)) => (None, Some(path)),
-                _ => (None, None),
-            };
-            (
-                h.repo.as_ref(),
-                h.links.as_slice(),
-                h.links_label,
-                context_text,
-                context_path,
-                h.actions.as_slice(),
-            )
-        }
-        None => (None, &[][..], "Site links", None, None, &[][..]),
-    };
-    let header = HeaderTemplate {
-        site_title: config.site.title(),
-        repo,
-        links,
-        links_label,
-        context_text,
-        context_path,
-        actions,
-    };
-    render_page(title, header, content_html)
-}
-
-/// The repository list, the only page with the site description and site links.
-pub fn render_home(title: &str, content_html: String) -> Result<String, AppError> {
-    let config = config::current();
-    let desc = config.site.site_description();
-    let header = PageHeader {
-        repo: None,
-        links: config.site.links().to_vec(),
-        links_label: "Site links",
-        context: (!desc.is_empty()).then(|| HeaderContext::Text(desc.to_string())),
-        actions: Vec::new(),
-    };
-    render(title, Some(&header), content_html)
-}
-
-fn render_page(
-    title: &str,
-    header: HeaderTemplate<'_>,
-    content_html: String,
-) -> Result<String, AppError> {
-    let header_html = {
-        let _timer = debug_timing::start("render.header");
-        header.render().map_err(AppError::internal)?
-    };
-    let page = PageTemplate {
-        title: title.to_string(),
-        header_html,
-        content_html,
-        generated: debug_timing::request_elapsed()
-            .map(|elapsed| format!("{:.3}", elapsed.as_secs_f64()))
-            .unwrap_or_default(),
-        version: crate::VERSION,
-    };
-    let _timer = debug_timing::start("render.layout");
-    page.render().map_err(AppError::internal)
 }
 
 pub fn render_error(error: &AppError) -> String {
@@ -255,13 +231,13 @@ pub fn render_error(error: &AppError) -> String {
         }
     });
     let repo_name = error.repo.as_deref().map(|r| r.name.as_str());
-    let body = if error.indexing {
-        IndexingTemplate
-            .render()
-            .unwrap_or_else(|_| "template error".to_string())
+    let html = if error.indexing {
+        render(&IndexingTemplate {
+            layout: Layout::new("Indexing", header),
+        })
     } else {
-        let _timer = debug_timing::start("render.error_body");
-        ErrorTemplate {
+        render(&ErrorTemplate {
+            layout: Layout::new("Error", header),
             status: error.status.as_u16(),
             reason: error
                 .status
@@ -291,12 +267,9 @@ pub fn render_error(error: &AppError) -> String {
                 .map(|name| format!("{}/-/refs", repo_route(name)))
                 .unwrap_or_default(),
             back_href: error.back_href.clone(),
-        }
-        .render()
-        .unwrap_or_else(|_| "template error".to_string())
+        })
     };
-    let title = if error.indexing { "Indexing" } else { "Error" };
-    render(title, header.as_ref(), body).unwrap_or_else(|_| {
+    html.unwrap_or_else(|_| {
         format!(
             "<!doctype html><html><body><h1>Error {}</h1></body></html>",
             error.status.as_u16()

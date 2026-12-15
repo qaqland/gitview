@@ -8,7 +8,7 @@ use axum::{
 };
 
 use super::{
-    ActionItem, HeaderContext, PageHeader, plain_text_response, require_repo, tsv_field,
+    ActionItem, HeaderContext, Layout, PageHeader, plain_text_response, require_repo, tsv_field,
     wants_plain_text,
 };
 use crate::data::{RefRecord, RepositoryPort, RepositoryRecord, short_hash};
@@ -65,6 +65,7 @@ struct RefRow {
 #[derive(Template)]
 #[template(path = "refs.html")]
 struct RefsTemplate {
+    layout: Layout,
     title: &'static str,
     quick: bool,
     show_branches: bool,
@@ -217,12 +218,8 @@ async fn respond(
     };
 
     let header_view = build_header(&repo_name, view, &path, kind, &default);
-    let content = render_body(&page, view, &path, kind, &default, title)?;
-    let html = super::render(
-        &format!("{repo_name} - {title}"),
-        Some(&header_view),
-        content,
-    )?;
+    let layout = Layout::new(format!("{repo_name} - {title}"), Some(header_view));
+    let html = render_page(&page, view, &path, kind, &default, title, layout)?;
     let mut response = Html(html).into_response();
     response
         .headers_mut()
@@ -355,15 +352,16 @@ fn ref_url_rev(reference: &RefRecord, is_tag: bool) -> String {
     }
 }
 
-fn render_body(
+#[allow(clippy::too_many_arguments)]
+fn render_page(
     page: &RefsPage,
     view: Option<SwitchView>,
     path: &str,
     kind: Option<RefKind>,
     default: &str,
     title: &'static str,
+    layout: Layout,
 ) -> Result<String, AppError> {
-    let _timer = crate::debug_timing::start("render.body");
     let repo = &page.repo.name;
     let repo_base = repo_route(repo);
     let rows = |refs: &[RefRecord], tags: bool| {
@@ -386,7 +384,8 @@ fn render_body(
             })
             .collect()
     };
-    RefsTemplate {
+    super::render(&RefsTemplate {
+        layout,
         title,
         quick: kind.is_none(),
         show_branches: kind != Some(RefKind::Tags),
@@ -397,7 +396,5 @@ fn render_body(
         more_tags: page.more_tags,
         all_branches_href: format!("{repo_base}/-/branches"),
         all_tags_href: format!("{repo_base}/-/tags"),
-    }
-    .render()
-    .map_err(AppError::internal)
+    })
 }

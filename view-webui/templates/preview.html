@@ -1,2 +1,5 @@
-<p class="meta">Preview · {{ size }}</p>
-<div class="readme">{{ html|safe }}</div>
+{% extends "page.html" %}
+{%- block content %}
+  <p class="meta">Preview · {{ size }}</p>
+  <div class="readme">{{ html|trim|safe }}</div>
+{%- endblock %}

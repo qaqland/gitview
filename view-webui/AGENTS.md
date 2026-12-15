@@ -17,6 +17,29 @@ such as plain-text logs for dynamic values.
 - `src/page/` — one module per page, with matching `templates/*.html`.
 - `src/data/` — SQLite and git access behind ports in `src/data.rs`.
 
+## Formatting
+
+- `just fmt` runs Prettier on CSS only. Format Askama templates manually.
+- Keep both template sources and rendered HTML readable: two-space indentation,
+  no blank lines or trailing spaces, aim for 120 columns.
+- Askama control tags do not add an indentation level. Put block tags on their
+  own line at the indentation of the elements they wrap, and start them with
+  `{%-` so the tag line emits no whitespace; each element's own indentation is
+  the HTML indentation.
+- Use CSS for decorative separators on list items, outside links. Keep path
+  slashes as HTML text and join crumbs with `{%-` and `-%}` so copied paths
+  contain no extra whitespace; `<wbr>` after each slash lets long paths wrap there.
+- Preserve whitespace in source lines, line numbers, diffs, and `pre`.
+- `page.html` is the only layout: `<html>` and `<body>` children are not
+  indented. Every page template starts with `{% extends "page.html" %}` and
+  writes `{%- block content %}` at its final indentation, two spaces inside
+  `<main>`; rendered output is never reindented.
+- Indent rendered markup by default. Only unbounded rows, blob source lines and
+  tree entries, render one `<tr>` per line: when the source would pass 120
+  columns, break it and end each line with `{# -#}`; inside a start tag write
+  ` {# -#}` so one space separates the attributes.
+- Run `cargo test --locked` from `view-webui/` after changing templates.
+
 ## Conventions
 
 - URL shape: `/:repo/-/<op>/<rev>/<path>`. Keep new routes under `/-/`.
