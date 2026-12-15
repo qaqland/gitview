@@ -7,9 +7,9 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 
-use crate::data::git::is_preview_path;
 use crate::data::{EntryKind, GitPort, ReadmeView, RepositoryRecord, ResolvedRev, TreeEntryView};
 use crate::error::{AppError, DomainError};
+use crate::markdown::is_preview_path;
 use crate::web::AppState;
 
 use super::{

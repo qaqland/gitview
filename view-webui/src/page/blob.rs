@@ -11,10 +11,11 @@ use super::{
     not_modified_response, path_header, path_route, repo_context_at_rev_for_repo, require_repo,
     split_tail, weak_etag,
 };
-use crate::data::git::{PREVIEW_LIMIT, heavy_semaphore, is_preview_path};
+use crate::data::git::heavy_semaphore;
 use crate::data::{BlobContent, BlobLookup, EntryKind, GitPort, PreviewLookup, RawBlobLookup};
 use crate::error::AppError;
 use crate::format::human_size;
+use crate::markdown::{PREVIEW_LIMIT, is_preview_path};
 use crate::web::AppState;
 
 #[derive(Template)]

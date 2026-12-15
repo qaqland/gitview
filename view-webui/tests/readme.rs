@@ -1,4 +1,4 @@
-use app::data::git::{PREVIEW_LIMIT, render_preview};
+use app::markdown::{PREVIEW_LIMIT, render_preview};
 
 #[test]
 fn plain_readme_is_escaped_not_rendered_as_markdown() {
