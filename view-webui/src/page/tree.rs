@@ -13,8 +13,8 @@ use crate::error::{AppError, DomainError};
 use crate::web::AppState;
 
 use super::{
-    PathView, RepoHeader, apply_cache_headers, etag_matches, header_status, is_full_commit_hash,
-    join_path, not_modified_response, parent_path, path_route, path_row, plain_text_response,
+    PathView, apply_cache_headers, etag_matches, is_full_commit_hash, join_path,
+    not_modified_response, parent_path, path_header, path_route, plain_text_response,
     repo_context_at_rev_for_repo, require_repo, split_tail, tsv_field, wants_plain_text, weak_etag,
 };
 
@@ -105,21 +105,19 @@ pub async fn handler(
         plain_text_response(out, true)
     } else {
         let content = render_body(&page)?;
-        let mut header = RepoHeader::new(&page.repo.name);
-        header.status = Some(header_status(
-            &page.repo.name,
+        let header = path_header(
+            &page.repo,
             &page.rev,
             &page.path,
             PathView::Tree,
-        ));
-        header.path = Some(path_row(
-            &page.repo,
-            &page.rev_name,
-            &page.path,
+            Some(EntryKind::Tree),
             false,
-            PathView::Tree,
-        ));
-        let title = format!("{} - Tree {}", page.repo.name, page.path);
+        );
+        let title = if page.path.is_empty() {
+            format!("{} - Tree", page.repo.name)
+        } else {
+            format!("{} - Tree {}", page.repo.name, page.path)
+        };
         Html(super::render(&title, Some(&header), content)?).into_response()
     };
 

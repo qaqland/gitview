@@ -88,14 +88,14 @@ struct ServerTable {
 struct SiteTable {
     title: Option<String>,
     description: String,
-    links: Vec<SiteLink>,
+    links: Vec<Link>,
     css: Option<PathBuf>,
     highlight_size_limit: Option<KibiBytes>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SiteLink {
+pub struct Link {
     #[serde(deserialize_with = "link_label")]
     pub label: String,
     #[serde(deserialize_with = "link_url")]
@@ -105,7 +105,7 @@ pub(crate) struct SiteLink {
 fn link_label<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
     let label = String::deserialize(de)?;
     if label.trim().is_empty() {
-        return Err(serde::de::Error::custom("site link label is empty"));
+        return Err(serde::de::Error::custom("link label is empty"));
     }
     Ok(label)
 }
@@ -129,16 +129,11 @@ fn link_url<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error>
     }
 }
 
-fn optional_link_url<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
-    link_url(de).map(Some)
-}
-
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct DefaultsTable {
     description: Option<String>,
     hide: Option<bool>,
-    clone_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -147,9 +142,7 @@ struct RepoTable {
     description: Option<String>,
     default_ref: Option<RefName>,
     hide: Option<bool>,
-    #[serde(deserialize_with = "optional_link_url")]
-    homepage: Option<String>,
-    clone_url: Option<String>,
+    links: Vec<Link>,
 }
 
 /// Written in KiB, held in bytes.
@@ -231,7 +224,7 @@ impl SiteConfig {
         self.site.description.trim()
     }
 
-    pub(crate) fn links(&self) -> &[SiteLink] {
+    pub(crate) fn links(&self) -> &[Link] {
         &self.site.links
     }
 
@@ -279,17 +272,10 @@ impl SiteConfig {
             .unwrap_or(false)
     }
 
-    pub fn homepage(&self, repo: &str) -> Option<&str> {
-        self.repos.get(repo)?.homepage.as_deref()
-    }
-
-    /// `{name}` is replaced verbatim, without URL encoding.
-    pub fn clone_url(&self, repo: &str) -> Option<String> {
+    pub(crate) fn repo_links(&self, repo: &str) -> &[Link] {
         self.repos
             .get(repo)
-            .and_then(|table| table.clone_url.as_ref())
-            .or(self.defaults.clone_url.as_ref())
-            .map(|url| url.replace("{name}", repo))
+            .map_or(&[], |table| table.links.as_slice())
     }
 
     pub fn repo_names(&self) -> impl Iterator<Item = &str> {
@@ -348,8 +334,8 @@ mod tests {
         assert_eq!(site.description("x", || None), "");
         assert_eq!(site.default_ref("x"), None);
         assert!(!site.hide("x"));
-        assert_eq!(site.homepage("x"), None);
-        assert_eq!(site.clone_url("x"), None);
+        assert!(site.links().is_empty());
+        assert!(site.repo_links("x").is_empty());
     }
 
     #[test]
@@ -402,7 +388,10 @@ mod tests {
             "[site]\ntitle = 1",
             "[defaults]\ndefault-ref = \"main\"",
             "[defaults]\nhomepage = \"https://example.org\"",
-            "[repos.\"x\"]\nhomepage = \"javascript:alert(1)\"",
+            "[defaults]\nclone-url = \"https://example.org/{name}.git\"",
+            "[repos.\"x\"]\nhomepage = \"https://example.org\"",
+            "[repos.\"x\"]\nclone-url = \"https://example.org/x.git\"",
+            "[[repos.\"x\".links]]\nurl = \"javascript:alert(1)\"\nlabel = \"x\"",
             "[repos.\"x\"]\ndefault-ref = \"refs/notes/x\"",
             "[repos.\"x\"]\ndefault-ref = \"\"",
             "[repos.\"x\"]\ndefault-ref = \"refs/tags/\"",
@@ -496,26 +485,28 @@ mod tests {
     }
 
     #[test]
-    fn urls_and_quoted_names() {
+    fn repo_links_and_quoted_names() {
         let config = parse(
             r#"
-            [defaults]
-            clone-url = "https://git.example.org/{name}.git"
-            [repos."我的 笔记"]
-            homepage = "https://example.org"
-            [repos."a.b"]
-            clone-url = "ssh://git@example.org/{name}"
+            [[site.links]]
+            label = "Site"
+            url = "https://site.example.org"
+
+            [[repos."我的 笔记".links]]
+            label = "Homepage"
+            url = "https://example.org"
+
+            [[repos."我的 笔记".links]]
+            label = "Issues"
+            url = "/issues"
         "#,
         );
-        assert_eq!(config.homepage("我的 笔记"), Some("https://example.org"));
-        assert_eq!(config.homepage("a.b"), None);
-        assert_eq!(
-            config.clone_url("我的 笔记").as_deref(),
-            Some("https://git.example.org/我的 笔记.git")
-        );
-        assert_eq!(
-            config.clone_url("a.b").as_deref(),
-            Some("ssh://git@example.org/a.b")
-        );
+        assert_eq!(config.links().len(), 1);
+        assert_eq!(config.repo_links("我的 笔记").len(), 2);
+        assert_eq!(config.repo_links("我的 笔记")[0].label, "Homepage");
+        assert_eq!(config.repo_links("我的 笔记")[0].url, "https://example.org");
+        assert_eq!(config.repo_links("我的 笔记")[1].label, "Issues");
+        assert_eq!(config.repo_links("我的 笔记")[1].url, "/issues");
+        assert!(config.repo_links("a.b").is_empty());
     }
 }

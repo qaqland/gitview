@@ -5,7 +5,7 @@ use axum::{
 };
 
 use crate::config;
-use crate::data::{RepositoryPort, RepositoryRecord, ResolvedRev, short_hash};
+use crate::data::{EntryKind, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash};
 use crate::debug_timing;
 use crate::error::AppError;
 pub use crate::url::path_route;
@@ -41,14 +41,16 @@ impl PathView {
 }
 
 #[derive(Clone)]
-pub struct HeaderStatus {
-    pub kind: &'static str,
-    pub value: String,
-    pub refs_href: Option<String>,
+pub struct RepoIdentity {
+    pub name: String,
+    /// `None` on Indexing pages so the repo name does not loop back to Indexing.
+    pub href: Option<String>,
+    /// Version label (e.g. `main`, `tag v1.2.0`, `85af0559`) or `commit 85af0559`.
+    pub badge: Option<String>,
 }
 
 #[derive(Clone)]
-pub struct Crumb {
+pub struct PathCrumb {
     pub label: String,
     pub href: String,
     pub current: bool,
@@ -56,38 +58,75 @@ pub struct Crumb {
 }
 
 #[derive(Clone)]
-pub struct ActionLink {
-    pub label: &'static str,
-    pub href: String,
-}
-
-#[derive(Clone)]
-pub struct PathRow {
-    pub description: String,
-    pub homepage: Option<String>,
-    pub clone_url: Option<String>,
-    pub root_repo_href: Option<String>,
-    pub crumbs: Vec<Crumb>,
-    pub actions: Vec<ActionLink>,
-    pub current_action: &'static str,
+pub struct PathContext {
+    pub root_label: String,
+    pub root_href: String,
+    pub segments: Vec<PathCrumb>,
     pub ellipsis: bool,
 }
 
 #[derive(Clone)]
-pub struct RepoHeader {
-    pub name: String,
-    pub home_href: String,
-    pub status: Option<HeaderStatus>,
-    pub path: Option<PathRow>,
+pub enum HeaderContext {
+    Text(String),
+    Path(PathContext),
 }
 
-impl RepoHeader {
-    pub fn new(name: &str) -> Self {
+#[derive(Clone)]
+pub struct ActionItem {
+    pub label: &'static str,
+    /// `None` renders as `aria-current="page"`.
+    pub href: Option<String>,
+}
+
+impl ActionItem {
+    pub fn link(label: &'static str, href: String) -> Self {
         Self {
-            name: name.to_string(),
-            home_href: format!("{}/-/tree", repo_route(name)),
-            status: None,
-            path: None,
+            label,
+            href: Some(href),
+        }
+    }
+
+    pub fn current(label: &'static str) -> Self {
+        Self { label, href: None }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct PageHeader {
+    pub repo: Option<RepoIdentity>,
+    pub links: Vec<config::Link>,
+    pub links_label: &'static str,
+    pub context: Option<HeaderContext>,
+    pub actions: Vec<ActionItem>,
+}
+
+impl PageHeader {
+    pub fn repo_default(name: &str) -> Self {
+        let config = config::current();
+        Self {
+            repo: Some(RepoIdentity {
+                name: name.to_string(),
+                href: Some(format!("{}/-/tree", repo_route(name))),
+                badge: None,
+            }),
+            links: config.site.repo_links(name).to_vec(),
+            links_label: "Repository links",
+            context: None,
+            actions: Vec::new(),
+        }
+    }
+
+    pub fn indexing(name: &str) -> Self {
+        Self {
+            repo: Some(RepoIdentity {
+                name: name.to_string(),
+                href: None,
+                badge: None,
+            }),
+            links: Vec::new(),
+            links_label: "Repository links",
+            context: None,
+            actions: Vec::new(),
         }
     }
 }
@@ -101,9 +140,12 @@ pub struct RepoContext {
 #[template(path = "header.html")]
 struct HeaderTemplate<'a> {
     site_title: &'a str,
-    site_description: &'a str,
-    site_links: &'a [config::SiteLink],
-    header: Option<&'a RepoHeader>,
+    repo: Option<&'a RepoIdentity>,
+    links: &'a [config::Link],
+    links_label: &'a str,
+    context_text: Option<&'a str>,
+    context_path: Option<&'a PathContext>,
+    actions: &'a [ActionItem],
 }
 
 #[derive(Template)]
@@ -134,29 +176,52 @@ struct ErrorTemplate {
 
 pub fn render(
     title: &str,
-    header: Option<&RepoHeader>,
+    header: Option<&PageHeader>,
     content_html: String,
 ) -> Result<String, AppError> {
     let config = config::current();
+    let (repo, links, links_label, context_text, context_path, actions) = match header {
+        Some(h) => {
+            let (context_text, context_path) = match &h.context {
+                Some(HeaderContext::Text(text)) if !text.is_empty() => (Some(text.as_str()), None),
+                Some(HeaderContext::Path(path)) => (None, Some(path)),
+                _ => (None, None),
+            };
+            (
+                h.repo.as_ref(),
+                h.links.as_slice(),
+                h.links_label,
+                context_text,
+                context_path,
+                h.actions.as_slice(),
+            )
+        }
+        None => (None, &[][..], "Site links", None, None, &[][..]),
+    };
     let header = HeaderTemplate {
         site_title: config.site.title(),
-        site_description: "",
-        site_links: &[],
-        header,
+        repo,
+        links,
+        links_label,
+        context_text,
+        context_path,
+        actions,
     };
     render_page(title, header, content_html)
 }
 
-/// The repository list, the only page with the site introduction.
+/// The repository list, the only page with the site description and site links.
 pub fn render_home(title: &str, content_html: String) -> Result<String, AppError> {
     let config = config::current();
-    let header = HeaderTemplate {
-        site_title: config.site.title(),
-        site_description: config.site.site_description(),
-        site_links: config.site.links(),
-        header: None,
+    let desc = config.site.site_description();
+    let header = PageHeader {
+        repo: None,
+        links: config.site.links().to_vec(),
+        links_label: "Site links",
+        context: (!desc.is_empty()).then(|| HeaderContext::Text(desc.to_string())),
+        actions: Vec::new(),
     };
-    render_page(title, header, content_html)
+    render(title, Some(&header), content_html)
 }
 
 fn render_page(
@@ -182,7 +247,14 @@ fn render_page(
 }
 
 pub fn render_error(error: &AppError) -> String {
-    let header = error.repo.as_ref().map(|repo| RepoHeader::new(&repo.name));
+    let header = error.repo.as_ref().map(|repo| {
+        if error.indexing {
+            PageHeader::indexing(&repo.name)
+        } else {
+            PageHeader::repo_default(&repo.name)
+        }
+    });
+    let repo_name = error.repo.as_deref().map(|r| r.name.as_str());
     let body = if error.indexing {
         IndexingTemplate
             .render()
@@ -212,13 +284,11 @@ pub fn render_error(error: &AppError) -> String {
                     )
                 })
                 .unwrap_or_default(),
-            root_href: header
-                .as_ref()
-                .map(|h| path_route(&h.name, "tree", error.rev.as_deref().unwrap_or(""), ""))
+            root_href: repo_name
+                .map(|name| path_route(name, "tree", error.rev.as_deref().unwrap_or(""), ""))
                 .unwrap_or_else(|| "/".to_string()),
-            refs_href: header
-                .as_ref()
-                .map(|h| format!("{}/-/refs", repo_route(&h.name)))
+            refs_href: repo_name
+                .map(|name| format!("{}/-/refs", repo_route(name)))
                 .unwrap_or_default(),
             back_href: error.back_href.clone(),
         }
@@ -439,120 +509,172 @@ pub fn refs_base(repo: &str, mode: &str, path: &str) -> String {
     }
 }
 
-pub fn header_status(repo: &str, rev: &ResolvedRev, path: &str, view: PathView) -> HeaderStatus {
+pub fn format_rev_label(rev: &ResolvedRev) -> String {
     let is_commit = rev.input.len() >= 8 && rev.input.bytes().all(|b| b.is_ascii_hexdigit());
-    HeaderStatus {
-        kind: view.op(),
-        value: if is_commit {
-            short_hash(&rev.commit_hash)
-        } else {
-            display_rev(&rev.input)
-        },
-        refs_href: Some(refs_base(repo, view.op(), path)),
-    }
-}
-
-pub fn commit_status(commit_hash: &str) -> HeaderStatus {
-    HeaderStatus {
-        kind: "commit",
-        value: short_hash(commit_hash),
-        refs_href: None,
-    }
-}
-
-pub fn path_row(
-    repository: &RepositoryRecord,
-    rev: &str,
-    path: &str,
-    is_file: bool,
-    view: PathView,
-) -> PathRow {
-    let repo = &repository.name;
-    let mut crumbs = if path.is_empty() {
-        Vec::new()
+    if is_commit {
+        short_hash(&rev.commit_hash)
+    } else if let Some(tag) = rev.input.strip_prefix("tag/") {
+        format!("tag {}", tag.replace(':', "/"))
     } else {
-        vec![Crumb {
-            label: repo.to_string(),
-            href: path_route(repo, "tree", rev, ""),
-            current: false,
-            mid: false,
-        }]
-    };
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    let mut current = String::new();
-    for (idx, part) in parts.iter().enumerate() {
-        if !current.is_empty() {
-            current.push('/');
-        }
-        current.push_str(part);
-        let last = idx + 1 == parts.len();
-        let op = match (view, last, is_file) {
-            (PathView::Log, _, _) => "log",
-            (PathView::Blob, true, _) => "blob",
-            (PathView::Preview, true, _) => "preview",
-            _ => "tree",
-        };
-        crumbs.push(Crumb {
-            label: part.to_string(),
-            href: path_route(repo, op, rev, &current),
-            current: last,
-            mid: false,
-        });
+        display_rev(&rev.input)
     }
-    if crumbs.len() > 2 {
-        let cut = crumbs.len() - 2;
-        for crumb in crumbs.iter_mut().take(cut) {
-            crumb.mid = true;
-        }
-    }
+}
 
-    let action = |label, href| ActionLink { label, href };
-    let actions = match view {
-        PathView::Tree => vec![action("History", path_route(repo, "log", rev, path))],
-        PathView::Blob => vec![
-            action("History", path_route(repo, "log", rev, path)),
-            action("Raw", path_route(repo, "raw", rev, path)),
-            action("Blob", path_route(repo, "blob", rev, path)),
-        ],
+pub fn commit_header(repo: &str, commit_hash: &str, actions: Vec<ActionItem>) -> PageHeader {
+    let mut header = PageHeader::repo_default(repo);
+    if let Some(identity) = &mut header.repo {
+        identity.badge = Some(format!("commit {}", short_hash(commit_hash)));
+    }
+    header.actions = actions;
+    header
+}
+
+pub fn path_header(
+    repository: &RepositoryRecord,
+    rev: &ResolvedRev,
+    path: &str,
+    view: PathView,
+    current_kind: Option<EntryKind>,
+    previewable: bool,
+) -> PageHeader {
+    let repo = &repository.name;
+    let rev_input = &rev.input;
+    let rev_label = format_rev_label(rev);
+    let rev_root_href = path_route(repo, "tree", rev_input, "");
+    let config = config::current();
+
+    let identity = RepoIdentity {
+        name: repo.to_string(),
+        href: Some(rev_root_href.clone()),
+        badge: Some(rev_label),
+    };
+
+    let context = if path.is_empty() {
+        if view == PathView::Tree {
+            let desc = config
+                .site
+                .description(repo, || repo_list::read_description(&repository.path));
+            let desc = desc.trim();
+            (!desc.is_empty()).then(|| HeaderContext::Text(desc.to_string()))
+        } else {
+            None
+        }
+    } else {
+        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        let mut current = String::new();
+        let mut segments = Vec::with_capacity(parts.len());
+        for (idx, part) in parts.iter().enumerate() {
+            if !current.is_empty() {
+                current.push('/');
+            }
+            current.push_str(part);
+            let last = idx + 1 == parts.len();
+            let op = if view == PathView::Log {
+                "log"
+            } else if last {
+                view.op()
+            } else {
+                "tree"
+            };
+            segments.push(PathCrumb {
+                label: (*part).to_string(),
+                href: path_route(repo, op, rev_input, &current),
+                current: last,
+                mid: false,
+            });
+        }
+        let ellipsis = segments.len() > 1;
+        if ellipsis {
+            let cut = segments.len() - 1;
+            for seg in segments.iter_mut().take(cut) {
+                seg.mid = true;
+            }
+        }
+        Some(HeaderContext::Path(PathContext {
+            root_label: repo.to_string(),
+            root_href: rev_root_href,
+            segments,
+            ellipsis,
+        }))
+    };
+
+    let versions_href = refs_base(repo, view.op(), path);
+    let repo_base = repo_route(repo);
+    let mut actions = match view {
+        PathView::Tree => {
+            if path.is_empty() {
+                vec![
+                    ActionItem::current("Tree"),
+                    ActionItem::link("History", path_route(repo, "log", rev_input, "")),
+                    ActionItem::link("Tags", format!("{repo_base}/-/tags")),
+                    ActionItem::link("Branches", format!("{repo_base}/-/branches")),
+                ]
+            } else {
+                vec![
+                    ActionItem::current("Tree"),
+                    ActionItem::link("History", path_route(repo, "log", rev_input, path)),
+                    ActionItem::link("Versions", versions_href),
+                ]
+            }
+        }
+        PathView::Blob => {
+            let mut items = vec![
+                ActionItem::current("Blob"),
+                ActionItem::link("History", path_route(repo, "log", rev_input, path)),
+                ActionItem::link("Raw", path_route(repo, "raw", rev_input, path)),
+            ];
+            if previewable {
+                items.push(ActionItem::link(
+                    "Preview",
+                    path_route(repo, "preview", rev_input, path),
+                ));
+            }
+            items.push(ActionItem::link("Versions", versions_href));
+            items
+        }
         PathView::Preview => vec![
-            action("History", path_route(repo, "log", rev, path)),
-            action("Raw", path_route(repo, "raw", rev, path)),
-            action("Blob", path_route(repo, "blob", rev, path)),
-            action("Preview", path_route(repo, "preview", rev, path)),
+            ActionItem::link("Blob", path_route(repo, "blob", rev_input, path)),
+            ActionItem::link("History", path_route(repo, "log", rev_input, path)),
+            ActionItem::link("Raw", path_route(repo, "raw", rev_input, path)),
+            ActionItem::current("Preview"),
+            ActionItem::link("Versions", versions_href),
         ],
         PathView::Log => {
-            let tree_path = if is_file {
-                parent_path(path)
+            if path.is_empty() {
+                vec![
+                    ActionItem::link("Tree", path_route(repo, "tree", rev_input, "")),
+                    ActionItem::current("History"),
+                    ActionItem::link("Tags", format!("{repo_base}/-/tags")),
+                    ActionItem::link("Branches", format!("{repo_base}/-/branches")),
+                ]
             } else {
-                path.to_string()
-            };
-            let mut actions = vec![
-                action("Tree", path_route(repo, "tree", rev, &tree_path)),
-                action("History", path_route(repo, "log", rev, path)),
-            ];
-            if is_file {
-                actions.push(action("Raw", path_route(repo, "raw", rev, path)));
+                match current_kind {
+                    Some(EntryKind::Blob) => vec![
+                        ActionItem::link("Blob", path_route(repo, "blob", rev_input, path)),
+                        ActionItem::current("History"),
+                        ActionItem::link("Raw", path_route(repo, "raw", rev_input, path)),
+                        ActionItem::link("Versions", versions_href),
+                    ],
+                    Some(EntryKind::Tree) => vec![
+                        ActionItem::link("Tree", path_route(repo, "tree", rev_input, path)),
+                        ActionItem::current("History"),
+                        ActionItem::link("Versions", versions_href),
+                    ],
+                    _ => vec![
+                        ActionItem::current("History"),
+                        ActionItem::link("Versions", versions_href),
+                    ],
+                }
             }
-            actions
         }
     };
-    let config = config::current();
-    let site = path.is_empty().then_some(&config.site);
-    PathRow {
-        description: site
-            .map(|site| site.description(repo, || repo_list::read_description(&repository.path)))
-            .unwrap_or_default(),
-        homepage: site.and_then(|site| site.homepage(repo)).map(str::to_owned),
-        clone_url: site.and_then(|site| site.clone_url(repo)),
-        root_repo_href: path.is_empty().then(|| repo_route(repo)),
-        ellipsis: crumbs.len() > 2,
-        crumbs,
+    actions.shrink_to_fit();
+
+    PageHeader {
+        repo: Some(identity),
+        links: config.site.repo_links(repo).to_vec(),
+        links_label: "Repository links",
+        context,
         actions,
-        current_action: match view {
-            PathView::Log => "History",
-            PathView::Blob => "Blob",
-            PathView::Preview => "Preview",
-            PathView::Tree => "",
-        },
     }
 }

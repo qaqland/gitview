@@ -1,7 +1,17 @@
+{% if quick %}
+<h1 class="sr-only">{{ title }}</h1>
+<h2>Branches</h2>
+{% if branches.is_empty() %}<p class="muted">No branches.</p>{% else %}
+<div class="quick-refs">{% for row in branches %}<span><a class="mono" href="{{ row.href }}">{{ row.name }}</a>{% if row.default %} <span class="mark">default</span>{% endif %}</span>{% if !loop.last || more_branches %}<span class="dot">·</span>{% endif %}{% endfor %}{% if more_branches %}<a class="all-refs" href="{{ all_branches_href }}">All branches</a>{% endif %}</div>
+{% endif %}
+<h2>Tags</h2>
+{% if tags.is_empty() %}<p class="muted">No tags.</p>{% else %}
+<div class="quick-refs">{% for row in tags %}<span><a class="mono" href="{{ row.href }}">{{ row.name }}</a>{% if row.default %} <span class="mark">default</span>{% endif %}</span>{% if !loop.last || more_tags %}<span class="dot">·</span>{% endif %}{% endfor %}{% if more_tags %}<a class="all-refs" href="{{ all_tags_href }}">All tags</a>{% endif %}</div>
+{% endif %}
+<p class="meta">Selecting a version above keeps the current view and path; <a href="{{ all_branches_href }}">Branches</a> and <a href="{{ all_tags_href }}">Tags</a> open the repository root.</p>
+{% else %}
 <h1>{{ title }}</h1>
-{% if switching %}<p class="meta">{{ context }}</p>{% endif %}
 {% if show_branches %}
-{% if show_tags %}<h2>Branches</h2>{% endif %}
 {% if branches.is_empty() %}<p class="muted">No branches.</p>{% else %}
 <div class="scroll-x"><table class="list refs-list">
   <thead><tr><th scope="col">Name</th><th scope="col">Commit</th><th scope="col">Time (UTC)</th></tr></thead>
@@ -14,7 +24,6 @@
 {% endif %}
 {% endif %}
 {% if show_tags %}
-{% if show_branches %}<h2>Tags</h2>{% endif %}
 {% if tags.is_empty() %}<p class="muted">No tags.</p>{% else %}
 <div class="scroll-x"><table class="list refs-list">
   <thead><tr><th scope="col">Name</th><th scope="col">Commit</th><th scope="col">Time (UTC)</th></tr></thead>
@@ -24,5 +33,6 @@
   {% endfor %}
   </tbody>
 </table></div>
+{% endif %}
 {% endif %}
 {% endif %}

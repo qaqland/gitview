@@ -6,8 +6,8 @@ use axum::{
 };
 
 use super::{
-    ActionLink, PathRow, RepoHeader, apply_cache_headers, commit_status, etag_matches,
-    is_full_commit_hash, not_modified_response, require_repo, weak_etag,
+    ActionItem, apply_cache_headers, commit_header, etag_matches, is_full_commit_hash,
+    not_modified_response, require_repo, weak_etag,
 };
 use crate::data::{
     CommitDiffView, CommitInfo, GitPort, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
@@ -144,18 +144,11 @@ pub async fn handler(
     let page = load(&state.git_port, &repo, &rev)
         .await
         .map_err(|e| AppError::from_domain(e, Some(repo)))?;
-    let mut header_view = RepoHeader::new(&page.repo.name);
-    header_view.status = Some(commit_status(&page.diff.commit.hash));
-    header_view.path = Some(PathRow {
-        description: String::new(),
-        homepage: None,
-        clone_url: None,
-        root_repo_href: None,
-        crumbs: Vec::new(),
-        ellipsis: false,
-        actions: commit_actions(&page),
-        current_action: "",
-    });
+    let header_view = commit_header(
+        &page.repo.name,
+        &page.diff.commit.hash,
+        commit_actions(&page),
+    );
     let content = render_body(&page)?;
     let html = super::render(
         &format!(
@@ -184,27 +177,27 @@ pub async fn load<G: GitPort>(
     })
 }
 
-fn commit_actions(page: &CommitPage) -> Vec<ActionLink> {
+fn commit_actions(page: &CommitPage) -> Vec<ActionItem> {
     let diff = &page.diff;
     let repo = &page.repo.name;
-    let mut actions = vec![ActionLink {
-        label: "Browse tree",
-        href: path_route(repo, "tree", &diff.commit.hash, ""),
-    }];
+    let mut actions = vec![ActionItem::link(
+        "Browse tree",
+        path_route(repo, "tree", &diff.commit.hash, ""),
+    )];
     if let Some(parent) = diff.commit.parent_hashes.first() {
-        actions.push(ActionLink {
-            label: "Parent",
-            href: path_route(repo, "commit", parent, ""),
-        });
+        actions.push(ActionItem::link(
+            "Parent",
+            path_route(repo, "commit", parent, ""),
+        ));
     }
-    actions.push(ActionLink {
-        label: "Raw diff",
-        href: path_route(repo, "commit", &format!("{}.diff", diff.commit.hash), ""),
-    });
-    actions.push(ActionLink {
-        label: "Raw patch",
-        href: path_route(repo, "commit", &format!("{}.patch", diff.commit.hash), ""),
-    });
+    actions.push(ActionItem::link(
+        "Raw diff",
+        path_route(repo, "commit", &format!("{}.diff", diff.commit.hash), ""),
+    ));
+    actions.push(ActionItem::link(
+        "Raw patch",
+        path_route(repo, "commit", &format!("{}.patch", diff.commit.hash), ""),
+    ));
     actions
 }
 

@@ -42,6 +42,13 @@ pub trait RepositoryPort: Send + Sync + 'static {
     /// Whether this exact full ref name exists; used to check the configuration.
     async fn has_ref(&self, repo_id: i64, full_name: &str) -> Result<bool, DomainError>;
     async fn list_refs(&self, repo_id: i64, ref_type: i64) -> Result<Vec<RefRecord>, DomainError>;
+    async fn list_refs_limited(
+        &self,
+        repo_id: i64,
+        ref_type: i64,
+        limit: usize,
+    ) -> Result<Vec<RefRecord>, DomainError>;
+    async fn get_ref(&self, repo_id: i64, rev: &str) -> Result<Option<RefRecord>, DomainError>;
 
     async fn root_log(
         &self,

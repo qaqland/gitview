@@ -13,9 +13,9 @@ use crate::error::{AppError, DomainError};
 use crate::web::AppState;
 
 use super::{
-    PathView, RepoHeader, apply_cache_headers, etag_matches, header_status, not_modified_response,
-    path_route, path_row, plain_text_response, repo_context_at_rev_for_repo, require_repo,
-    split_tail, tsv_field, wants_plain_text, weak_etag,
+    PathView, apply_cache_headers, etag_matches, not_modified_response, path_header, path_route,
+    plain_text_response, repo_context_at_rev_for_repo, require_repo, split_tail, tsv_field,
+    wants_plain_text, weak_etag,
 };
 
 #[derive(Clone, Debug)]
@@ -25,7 +25,8 @@ pub struct HistoryPageView {
     pub rev_name: String,
     pub path: Option<String>,
     pub log: LogPage,
-    pub is_file: bool,
+    /// Object kind at `rev`, or `None` when the path does not exist at `rev` (or `detect_kind` is false).
+    pub current_kind: Option<EntryKind>,
 }
 
 #[derive(Deserialize)]
@@ -111,20 +112,14 @@ pub async fn handler(
     } else {
         let content = render_body(&page, query.after.is_some())?;
         let path = page.path.as_deref().unwrap_or("");
-        let mut header = RepoHeader::new(&repo_ctx.repo.name);
-        header.status = Some(header_status(
-            &repo_ctx.repo.name,
+        let header = path_header(
+            &repo_ctx.repo,
             &page.rev,
             path,
             PathView::Log,
-        ));
-        header.path = Some(path_row(
-            &repo_ctx.repo,
-            &page.rev_name,
-            path,
-            page.is_file,
-            PathView::Log,
-        ));
+            page.current_kind,
+            false,
+        );
         Html(super::render(
             &format!("{} - History", repo_ctx.repo.name),
             Some(&header),
@@ -148,16 +143,14 @@ pub async fn load<R: RepositoryPort, G: GitPort>(
     limit: usize,
     detect_kind: bool,
 ) -> Result<HistoryPageView, DomainError> {
-    let kind = if detect_kind && path.is_some() {
+    let current_kind = if !detect_kind {
+        None
+    } else if let Some(path) = &path {
         git_port
-            .path_kind(
-                repo.path.clone(),
-                rev.commit_hash.clone(),
-                path.clone().unwrap_or_default(),
-            )
+            .path_kind(repo.path.clone(), rev.commit_hash.clone(), path.clone())
             .await?
     } else {
-        None
+        Some(EntryKind::Tree)
     };
     let history = match path.as_deref() {
         Some(path) => {
@@ -178,31 +171,12 @@ pub async fn load<R: RepositoryPort, G: GitPort>(
             .read_commits(repo.path.clone(), history.hashes)
             .await?
     };
-    let previous_kind = if detect_kind && path.is_some() && kind.is_none() {
-        if let Some(parent) = entries
-            .first()
-            .and_then(|entry| entry.parent_hashes.first())
-        {
-            git_port
-                .path_kind(
-                    repo.path.clone(),
-                    parent.clone(),
-                    path.clone().unwrap_or_default(),
-                )
-                .await?
-        } else {
-            None
-        }
-    } else {
-        kind
-    };
-    let is_file = previous_kind != Some(EntryKind::Tree) && path.is_some();
     Ok(HistoryPageView {
         repo: repo.clone(),
         rev: rev.clone(),
         rev_name: rev.input.clone(),
         path,
-        is_file,
+        current_kind,
         log: LogPage {
             entries,
             next_after: history.next_after,

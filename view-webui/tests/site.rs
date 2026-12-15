@@ -78,11 +78,10 @@ async fn unpublished_repo_shows_indexing_until_publication() {
             .contains(">Indexing</td>")
     );
     for uri in ["/paths", "/paths/-/tree/main", "/paths/-/refs"] {
-        assert!(
-            html(&app, uri, StatusCode::SERVICE_UNAVAILABLE)
-                .await
-                .contains("<h1>Indexing</h1>")
-        );
+        let body = html(&app, uri, StatusCode::SERVICE_UNAVAILABLE).await;
+        assert!(body.contains("<h1>Indexing</h1>"));
+        assert!(body.contains("<span>paths</span>"));
+        assert!(!body.contains("class=\"path-head\""));
     }
     snapshot.execute(publication, [tip]).unwrap();
     assert!(
@@ -135,27 +134,60 @@ async fn titles_descriptions_and_links() {
         url = "/linux"
         [defaults]
         description = "default text"
-        clone-url = "https://git.example.org/{name}.git"
-        [repos.paths]
-        homepage = "https://example.org/paths"
+        [[repos.paths.links]]
+        label = "Homepage"
+        url = "https://example.org/paths"
+        [[repos.paths.links]]
+        label = "Issues"
+        url = "https://example.org/paths/issues"
     "#,
     );
     let list = site.ok("/").await;
     assert!(list.contains("<title>my &lt;git&gt;</title>"));
     assert!(list.contains("<td>default text</td>"));
-    assert!(list.contains(">my &lt;intro&gt;</div>"));
+    assert!(list.contains("<div class=\"context-text\">my &lt;intro&gt;</div>"));
     assert!(
         list.contains(r#"<a href="https://example.org/issues?a=1&amp;b=2">Issues &amp; bugs</a>"#)
     );
     assert!(list.contains(r#"<a href="/linux">Linux</a>"#));
+    assert!(!list.contains("aria-label=\"Actions\""));
+
     let root = site.ok("/paths/-/tree/main").await;
     assert!(!root.contains("my &lt;intro&gt;"));
-    assert!(root.contains("default text"));
-    assert!(root.contains("href=\"https://example.org/paths\""));
-    assert!(root.contains("https://git.example.org/paths.git"));
+    assert!(!root.contains("Issues &amp; bugs"));
+    assert!(root.contains("<span class=\"rev-badge\">main</span>"));
+    assert!(root.contains("<div class=\"context-text\">default text</div>"));
+    assert!(root.contains(r#"<a href="https://example.org/paths">Homepage</a>"#));
+    assert!(root.contains(r#"<a href="https://example.org/paths/issues">Issues</a>"#));
+
+    // Root history omits the repo description, while keeping repo links and root badge.
+    let root_log = site.ok("/paths/-/log/main").await;
+    assert!(root_log.contains("<span class=\"rev-badge\">main</span>"));
+    assert!(!root_log.contains("default text"));
+    assert!(root_log.contains(r#"<a href="https://example.org/paths">Homepage</a>"#));
+
     let error = html(&site.app, "/missing", StatusCode::NOT_FOUND).await;
     assert!(error.contains("my &lt;git&gt;"));
     assert!(!error.contains("Site links"));
+    assert!(!error.contains("class=\"path-head\""));
+
+    // Empty site description omits .path-head on home instead of rendering a blank slot.
+    let minimal = Site::new("[site]\ntitle = \"bare\"");
+    let bare_home = minimal.ok("/").await;
+    assert!(bare_home.contains("bare"));
+    assert!(!bare_home.contains("class=\"path-head\""));
+}
+
+#[tokio::test]
+async fn versions_pins_default_tag_beyond_top_16_and_truncates() {
+    let site = Site::new("[repos.refs]\ndefault-ref = \"refs/tags/tag-00001\"");
+    let versions = site.ok("/refs/-/refs/blob/my.txt").await;
+    assert!(versions.contains("Versions for blob · my.txt"));
+    assert!(versions.contains("class=\"quick-refs\""));
+    assert!(versions.contains("href=\"/refs/-/blob/tag/tag-00001/my.txt\">tag-00001</a> <span class=\"mark\">default</span>"));
+    assert!(versions.contains("href=\"/refs/-/tags\">All tags</a>"));
+    // Only 11 branches exist in fixture, so branches are not truncated.
+    assert!(!versions.contains(">All branches</a>"));
 }
 
 #[tokio::test]

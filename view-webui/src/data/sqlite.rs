@@ -132,16 +132,35 @@ impl RepositoryPort for SqliteRepository {
         };
         self.interact("sqlite.list_refs", move |conn| {
             let refs = view_query::list_refs(conn, repo_id, kind).map_err(query_error)?;
-            let refs = refs
-                .into_iter()
-                .map(|record| RefRecord {
-                    full_name: record.full_name,
-                    show_name: record.show_name.replace('/', ":"),
-                    commit_hash: record.commit_hash,
-                    time: record.time,
-                })
-                .collect();
-            Ok(refs)
+            Ok(refs.into_iter().map(map_ref).collect())
+        })
+        .await
+    }
+
+    async fn list_refs_limited(
+        &self,
+        repo_id: i64,
+        ref_type: i64,
+        limit: usize,
+    ) -> Result<Vec<RefRecord>, DomainError> {
+        let kind = if ref_type == 0 {
+            RefKind::Branch
+        } else {
+            RefKind::Tag
+        };
+        self.interact("sqlite.list_refs_limited", move |conn| {
+            let refs =
+                view_query::list_refs_limited(conn, repo_id, kind, limit).map_err(query_error)?;
+            Ok(refs.into_iter().map(map_ref).collect())
+        })
+        .await
+    }
+
+    async fn get_ref(&self, repo_id: i64, rev: &str) -> Result<Option<RefRecord>, DomainError> {
+        let full_name = full_ref_name(rev);
+        self.interact("sqlite.get_ref", move |conn| {
+            let record = view_query::get_ref(conn, repo_id, &full_name).map_err(query_error)?;
+            Ok(record.map(map_ref))
         })
         .await
     }
@@ -185,6 +204,15 @@ impl RepositoryPort for SqliteRepository {
             .map_err(query_error)
         })
         .await
+    }
+}
+
+fn map_ref(record: view_query::RefRecord) -> RefRecord {
+    RefRecord {
+        full_name: record.full_name,
+        show_name: record.show_name.replace('/', ":"),
+        commit_hash: record.commit_hash,
+        time: record.time,
     }
 }
 

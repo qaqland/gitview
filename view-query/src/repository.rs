@@ -191,6 +191,67 @@ pub fn list_refs(conn: &Connection, repo_id: i64, kind: RefKind) -> Result<Vec<R
     Ok(refs)
 }
 
+pub fn list_refs_limited(
+    conn: &Connection,
+    repo_id: i64,
+    kind: RefKind,
+    limit: usize,
+) -> Result<Vec<RefRecord>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT r.full_name
+              , r.show_name
+              , c.commit_hash
+              , r.ref_time
+           FROM refs AS r
+           JOIN commits AS c
+             ON c.commit_id = r.commit_id
+            AND c.repository_id = r.repository_id
+          WHERE r.repository_id = ?1
+            AND r.ref_type = ?2
+          ORDER BY r.ref_time DESC
+                 , r.show_name
+          LIMIT ?3;",
+    )?;
+    let refs = stmt
+        .query_map(params![repo_id, kind as i64, limit as i64], |row| {
+            let record = RefRecord {
+                full_name: row.get(0)?,
+                show_name: row.get(1)?,
+                commit_hash: row.get(2)?,
+                time: row.get(3)?,
+            };
+            Ok(record)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(refs)
+}
+
+pub fn get_ref(conn: &Connection, repo_id: i64, full_name: &str) -> Result<Option<RefRecord>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT r.full_name
+              , r.show_name
+              , c.commit_hash
+              , r.ref_time
+           FROM refs AS r
+           JOIN commits AS c
+             ON c.commit_id = r.commit_id
+            AND c.repository_id = r.repository_id
+          WHERE r.repository_id = ?1
+            AND r.full_name = ?2;",
+    )?;
+    let record = stmt
+        .query_row(params![repo_id, full_name], |row| {
+            Ok(RefRecord {
+                full_name: row.get(0)?,
+                show_name: row.get(1)?,
+                commit_hash: row.get(2)?,
+                time: row.get(3)?,
+            })
+        })
+        .optional()?;
+    Ok(record)
+}
+
 /// Timestamp of an exact full ref name, or the latest ref when no name is supplied.
 pub fn ref_time(conn: &Connection, repo_id: i64, full_name: Option<&str>) -> Result<Option<i64>> {
     let mut stmt = conn.prepare_cached(

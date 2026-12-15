@@ -1,40 +1,22 @@
 <header class="site">
   <div class="site-bar">
-    <span class="site-location"><a href="/">{{ site_title }}</a>{% if let Some(header) = header %}<span class="sep">/</span><a href="{{ header.home_href }}">{{ header.name }}</a>{% if let Some(status) = header.status %}<span class="sep">·</span><span class="object-type">{{ status.kind }}</span>{% endif %}{% endif %}</span>
-    {% if let Some(header) = header %}{% if let Some(status) = header.status %}
-    <span class="status-ref">{{ status.value }}{% if let Some(refs_href) = status.refs_href %} · <a href="{{ refs_href }}">refs</a>{% endif %}</span>
-    {% endif %}{% endif %}
+    <span class="site-location"><a href="/">{{ site_title }}</a>{% if let Some(repo) = repo %}<span class="sep">/</span>{% if let Some(href) = repo.href %}<a href="{{ href }}">{{ repo.name }}</a>{% else %}<span>{{ repo.name }}</span>{% endif %}{% if let Some(badge) = repo.badge %}<span class="sep">·</span><span class="rev-badge">{{ badge }}</span>{% endif %}{% endif %}</span>
+    {% if !links.is_empty() %}
+    <nav class="ext-links" aria-label="{{ links_label }}">{% for link in links %}<a href="{{ link.url }}">{{ link.label }}</a>{% if !loop.last %}<span class="dot">·</span>{% endif %}{% endfor %}</nav>
+    {% endif %}
   </div>
-  {% if let Some(header) = header %}
-  {% if let Some(path) = header.path %}
+  {% if context_text.is_some() || context_path.is_some() || !actions.is_empty() %}
   <div class="path-head">
-    {% if !path.description.is_empty() %}
-    <div class="repo-description">{{ path.description }}</div>
-    {% endif %}{% if let Some(homepage) = path.homepage %}
-    <div class="repo-link">Homepage: <a href="{{ homepage }}">{{ homepage }}</a></div>{% endif %}{% if let Some(clone_url) = path.clone_url %}
-    <div class="repo-link">Clone: <span class="mono">{{ clone_url }}</span></div>{% endif %}
-    {% if !path.crumbs.is_empty() %}
+    {% if let Some(text) = context_text %}
+    <div class="context-text">{{ text }}</div>
+    {% endif %}
+    {% if let Some(path) = context_path %}
     <nav class="crumbs" aria-label="Path"><ol>
-      {% for crumb in path.crumbs %}{% if crumb.mid %}<li class="crumb-mid">{% else %}<li>{% endif %}{% if crumb.current %}<span class="current" aria-current="location">{{ crumb.label }}</span>{% else %}<a href="{{ crumb.href }}">{{ crumb.label }}</a>{% endif %}</li>{% endfor %}
-      {% if path.ellipsis %}<li class="crumb-ellipsis" aria-hidden="true">…</li>{% endif %}
+      <li><a href="{{ path.root_href }}">{{ path.root_label }}</a></li>{% if path.ellipsis %}<li class="crumb-ellipsis" aria-hidden="true">…</li>{% endif %}{% for seg in path.segments %}<li{% if seg.mid %} class="crumb-mid"{% endif %}>{% if seg.current %}<span class="current" aria-current="location">{{ seg.label }}</span>{% else %}<a href="{{ seg.href }}">{{ seg.label }}</a>{% endif %}</li>{% endfor %}
     </ol></nav>
     {% endif %}
-    {% if !path.actions.is_empty() || path.root_repo_href.is_some() %}
-    <nav class="actions" aria-label="Actions">{% for action in path.actions %}<span class="action-item{% if action.label == path.current_action %} action-current{% endif %}" data-view="{{ action.label }}"><a href="{{ action.href }}">{{ action.label }}</a><span aria-current="page">{{ action.label }}</span></span>{% if !loop.last %}<span class="dot">·</span>{% endif %}{% endfor %}{% if let Some(repo_href) = path.root_repo_href %}{% if !path.actions.is_empty() %}<span class="dot">·</span>{% endif %}<a href="{{ repo_href }}/-/tags">Tags</a><span class="dot">·</span><a href="{{ repo_href }}/-/branches">Branches</a>{% endif %}</nav>
-    {% endif %}
-  </div>
-  {% endif %}
-  {% else if !site_description.is_empty() || !site_links.is_empty() %}
-  <div class="path-head">
-    {% if !site_description.is_empty() %}
-    <div class="repo-description">{{ site_description }}</div>
-    {% endif %}
-    {% if !site_links.is_empty() %}
-    <nav class="actions" aria-label="Site links">
-      {% for link in site_links %}
-      <a href="{{ link.url }}">{{ link.label }}</a>{% if !loop.last %}<span class="dot">·</span>{% endif %}
-      {% endfor %}
-    </nav>
+    {% if !actions.is_empty() %}
+    <nav class="actions" aria-label="Actions">{% for action in actions %}{% if let Some(href) = action.href %}<a href="{{ href }}">{{ action.label }}</a>{% else %}<span class="action-current" aria-current="page">{{ action.label }}</span>{% endif %}{% if !loop.last %}<span class="dot">·</span>{% endif %}{% endfor %}</nav>
     {% endif %}
   </div>
   {% endif %}

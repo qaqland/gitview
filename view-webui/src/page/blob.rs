@@ -7,12 +7,11 @@ use axum::{
 };
 
 use super::{
-    ActionLink, PathView, RepoHeader, apply_cache_headers, etag_matches, header_status,
-    is_full_commit_hash, not_modified_response, path_route, path_row, repo_context_at_rev_for_repo,
-    require_repo, split_tail, weak_etag,
+    PathView, apply_cache_headers, etag_matches, is_full_commit_hash, not_modified_response,
+    path_header, path_route, repo_context_at_rev_for_repo, require_repo, split_tail, weak_etag,
 };
 use crate::data::git::{PREVIEW_LIMIT, heavy_semaphore, is_preview_path};
-use crate::data::{BlobContent, BlobLookup, GitPort, PreviewLookup, RawBlobLookup};
+use crate::data::{BlobContent, BlobLookup, EntryKind, GitPort, PreviewLookup, RawBlobLookup};
 use crate::error::AppError;
 use crate::format::human_size;
 use crate::web::AppState;
@@ -111,21 +110,14 @@ pub async fn handler(
         .map_err(AppError::internal)?
     };
 
-    let mut header = RepoHeader::new(&ctx.repo.name);
-    header.status = Some(header_status(
-        &ctx.repo.name,
+    let header = path_header(
+        &ctx.repo,
         &ctx.rev,
         &path,
         PathView::Blob,
-    ));
-    let mut row = path_row(&ctx.repo, &ctx.rev.input, &path, true, PathView::Blob);
-    if previewable {
-        row.actions.push(ActionLink {
-            label: "Preview",
-            href: path_route(&ctx.repo.name, "preview", &ctx.rev.input, &path),
-        });
-    }
-    header.path = Some(row);
+        Some(EntryKind::Blob),
+        previewable,
+    );
 
     let html = super::render(
         &format!("{} - {}", ctx.repo.name, path),
@@ -196,20 +188,14 @@ pub async fn preview_handler(
         .map_err(AppError::internal)?
     };
 
-    let mut header = RepoHeader::new(&ctx.repo.name);
-    header.status = Some(header_status(
-        &ctx.repo.name,
+    let header = path_header(
+        &ctx.repo,
         &ctx.rev,
         &path,
         PathView::Preview,
-    ));
-    header.path = Some(path_row(
-        &ctx.repo,
-        &ctx.rev.input,
-        &path,
+        Some(EntryKind::Blob),
         true,
-        PathView::Preview,
-    ));
+    );
 
     let html = super::render(
         &format!("{} - {}", ctx.repo.name, path),
