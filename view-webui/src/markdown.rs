@@ -2,30 +2,6 @@ use crate::url::{decode, path_route};
 
 pub const PREVIEW_LIMIT: usize = 256 * 1024;
 
-struct HeadingIds(std::sync::Mutex<comrak::Anchorizer>);
-
-impl comrak::adapters::HeadingAdapter for HeadingIds {
-    fn enter(
-        &self,
-        output: &mut dyn std::fmt::Write,
-        heading: &comrak::adapters::HeadingMeta,
-    ) -> std::fmt::Result {
-        let mut id = self.0.lock().unwrap().anchorize(&heading.content);
-        if id.is_empty() {
-            id = "section".to_string();
-        }
-        write!(output, "<h{} id=\"{}\">", heading.level, id)
-    }
-
-    fn exit(
-        &self,
-        output: &mut dyn std::fmt::Write,
-        heading: &comrak::adapters::HeadingMeta,
-    ) -> std::fmt::Result {
-        write!(output, "</h{}>", heading.level)
-    }
-}
-
 pub fn is_markdown(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| {
         ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
@@ -151,10 +127,8 @@ fn format_markdown(markdown: &str) -> String {
             data.value = comrak::nodes::NodeValue::Text(" ".into());
         }
     }
-    let headings = HeadingIds(std::sync::Mutex::new(comrak::Anchorizer::new()));
     let mut plugins = comrak::options::Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(crate::highlight::comrak_adapter());
-    plugins.render.heading_adapter = Some(&headings);
     let mut rendered = String::new();
     comrak::format_html_with_plugins(root, &options, &mut rendered, &plugins)
         .expect("rendering to a String cannot fail");
@@ -220,7 +194,7 @@ mod tests {
             "docs/README.md",
         );
         assert!(html.contains("href=\"#readme-usage\""));
-        assert!(html.contains("id=\"readme-usage-1\""));
+        assert!(!html.contains("id=\"readme-usage"));
         assert!(html.contains("href=\"/repo%20space/-/preview/feature:login/docs/guide.md\""));
         assert!(html.contains("href=\"/repo%20space/-/blob/feature:login/LICENSE\""));
         assert!(html.contains("href=\"/repo%20space/-/blob/feature:login/src\""));
