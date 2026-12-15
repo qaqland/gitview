@@ -33,7 +33,7 @@ struct RepoRow {
 }
 
 #[derive(Template)]
-#[template(path = "repo_list.html")]
+#[template(path = "repos.html")]
 struct RepoListTemplate<'a> {
     layout: Layout,
     title: &'a str,

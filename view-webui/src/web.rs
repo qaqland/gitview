@@ -96,7 +96,7 @@ impl AppState {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(page::repo_list::handler))
+        .route("/", get(page::repos::handler))
         .route("/llms.txt", get(llms_txt))
         .route("/static/view.css", get(css))
         .route("/{repo}", get(page::tree::default_handler))

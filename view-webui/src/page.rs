@@ -16,7 +16,7 @@ pub mod blob;
 pub mod commit;
 pub mod history;
 pub mod refs;
-pub mod repo_list;
+pub mod repos;
 pub mod tree;
 
 const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
@@ -526,7 +526,7 @@ pub fn path_header(
         if view == PathView::Tree {
             let desc = config
                 .site
-                .description(repo, || repo_list::read_description(&repository.path));
+                .description(repo, || repos::read_description(&repository.path));
             let desc = desc.trim();
             (!desc.is_empty()).then(|| HeaderContext::Text(desc.to_string()))
         } else {
