@@ -609,7 +609,8 @@ section + section {
 }
 .readme > * + *,
 .readme li > * + *,
-.readme blockquote > * + * {
+.readme blockquote > * + *,
+.readme .markdown-alert > * + * {
   margin-top: 0.75rem;
 }
 .readme h1,
@@ -714,6 +715,30 @@ section + section {
 .readme blockquote {
   border-left: 4px solid var(--rule);
   padding-left: 0.75rem;
+}
+.readme .markdown-alert {
+  border-left: 4px solid var(--alert);
+  padding-left: 0.75rem;
+}
+.readme .markdown-alert-title {
+  color: var(--alert);
+  font-weight: 600;
+}
+/* GitHub's alert colors. */
+.readme .markdown-alert-note {
+  --alert: #0969da;
+}
+.readme .markdown-alert-tip {
+  --alert: #1a7f37;
+}
+.readme .markdown-alert-important {
+  --alert: #8250df;
+}
+.readme .markdown-alert-warning {
+  --alert: #9a6700;
+}
+.readme .markdown-alert-caution {
+  --alert: #cf222e;
 }
 .readme hr {
   border: 0;

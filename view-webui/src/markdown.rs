@@ -115,6 +115,7 @@ fn format_markdown(markdown: &str) -> String {
     options.extension.autolink = true;
     options.extension.tasklist = true;
     options.extension.footnotes = true;
+    options.extension.alerts = true;
     options.parse.smart = true;
     // Raw HTML passes through and is sanitized by ammonia below.
     options.render.r#unsafe = true;
@@ -205,5 +206,12 @@ mod tests {
         assert!(!html.contains("id=\"content\""));
         assert!(!html.contains("javascript:"));
         assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn alerts_keep_their_classes() {
+        let html = render_markdown("> [!WARNING]\n> Careful.", "repo", "main", "README.md");
+        assert!(html.contains("<div class=\"markdown-alert markdown-alert-warning\">"));
+        assert!(html.contains("<p class=\"markdown-alert-title\">Warning</p>"));
     }
 }
