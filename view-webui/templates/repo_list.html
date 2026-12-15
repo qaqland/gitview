@@ -17,7 +17,7 @@
         {%- for row in rows %}
         <tr>
           <td><a href="{{ row.href }}">{{ row.name }}</a></td>
-          <td>{{ row.description }}</td>
+          <td title="{{ row.description }}">{{ row.description }}</td>
           <td class="num muted">{{ row.updated }}</td>
         </tr>
         {%- endfor %}
