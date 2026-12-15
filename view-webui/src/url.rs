@@ -47,6 +47,14 @@ pub fn valid_path(path: &str) -> bool {
             .all(|part| !matches!(part, "" | "." | "..") && !part.contains('\0'))
 }
 
+pub(crate) fn repo_from_path(path: &str) -> Option<String> {
+    path.trim_start_matches('/')
+        .split('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .and_then(decode)
+}
+
 pub fn decode(value: &str) -> Option<String> {
     percent_decode_str(value)
         .decode_utf8()

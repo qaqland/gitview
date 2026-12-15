@@ -158,14 +158,7 @@ async fn css() -> impl IntoResponse {
 }
 
 async fn not_found(State(state): State<AppState>, request: Request) -> impl IntoResponse {
-    let repo_name = request
-        .uri()
-        .path()
-        .trim_start_matches('/')
-        .split('/')
-        .next()
-        .filter(|name| !name.is_empty());
-    let repo_name = repo_name.and_then(crate::url::decode);
+    let repo_name = crate::url::repo_from_path(request.uri().path());
     let repo = match repo_name {
         Some(name) => state.repo_port.get_repository(&name).await.ok().flatten(),
         None => None,
