@@ -34,6 +34,7 @@ fmt:
     cargo fmt --manifest-path view-query/Cargo.toml
     cargo fmt --manifest-path view-webui/Cargo.toml
     gofmt -w view-utils/genrepo view-utils/syncer
+    prettier --write view-webui/static/*.css
     shfmt -w {{tests}}/*.bash {{tests}}/lib/*.bash
     shfmt -w -ln bats {{tests}}/*.bats {{tests}}/slow/*.bats
 

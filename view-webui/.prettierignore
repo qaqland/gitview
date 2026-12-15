@@ -1,0 +1,3 @@
+# Askama templates: control flow inline, not plain HTML.
+templates/
+target/
