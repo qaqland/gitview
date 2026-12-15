@@ -35,10 +35,9 @@ pub async fn get(app: &Router, uri: &str) -> (StatusCode, HeaderMap, Bytes) {
     )
 }
 
-pub async fn html(app: &Router, uri: &str, expected: StatusCode) -> String {
-    let (status, headers, bytes) = get(app, uri).await;
-    let body = String::from_utf8(bytes.to_vec()).unwrap();
-    assert_eq!(status, expected, "{uri}: {body}");
+pub async fn html(app: &Router, uri: &str, expected: StatusCode) {
+    let (status, headers, _) = get(app, uri).await;
+    assert_eq!(status, expected, "{uri}");
     assert_eq!(headers["content-type"], "text/html; charset=utf-8", "{uri}");
     assert!(
         headers["server-timing"]
@@ -47,7 +46,6 @@ pub async fn html(app: &Router, uri: &str, expected: StatusCode) -> String {
             .contains("total;dur="),
         "{uri}"
     );
-    body
 }
 
 pub async fn redirect(app: &Router, uri: &str, target: &str) {

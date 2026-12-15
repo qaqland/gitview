@@ -5,6 +5,11 @@
 Do not add or extend tests unless explicitly asked. Verify changes by reading
 code and running the app, not by writing new test code.
 
+Test interface contracts, not rendered pages. For HTML responses, check only
+HTTP status and headers. Never assert on page markup, text, or whitespace or
+extract URLs from HTML. Use endpoint URLs directly or read non-HTML responses
+such as plain-text logs for dynamic values.
+
 ## Project layout
 
 - `src/web.rs` — axum router; all user-facing routes live here.
