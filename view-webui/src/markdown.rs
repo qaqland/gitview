@@ -116,6 +116,23 @@ pub fn render_markdown(markdown: &str, repo: &str, rev: &str, path: &str) -> Str
     add_external_link_targets(&cleaner.clean(&rendered).to_string())
 }
 
+/// Markdown for a configured local file: relative links are left untouched.
+pub fn render_markdown_document(markdown: &str) -> String {
+    let rendered = format_markdown(markdown);
+    let mut cleaner = ammonia::Builder::default();
+    cleaner.add_generic_attributes(&["id", "class"]);
+    cleaner.id_prefix(Some("readme-"));
+    cleaner.attribute_filter(|_element, attribute, value| {
+        if attribute == "href"
+            && let Some(fragment) = value.strip_prefix('#')
+        {
+            return Some(format!("#readme-{fragment}").into());
+        }
+        Some(value.into())
+    });
+    add_external_link_targets(&cleaner.clean(&rendered).to_string())
+}
+
 fn format_markdown(markdown: &str) -> String {
     let mut options = comrak::Options::default();
     options.extension.strikethrough = true;

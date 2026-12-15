@@ -6,6 +6,7 @@ bind = "127.0.0.1:3000"
 [site]
 title = "My projects"
 description = "Personal projects and Git mirrors."
+# readme = "README.md" # Markdown file shown below the list.
 css = "static/view.css" # Omit to use the built-in stylesheet.
 highlight-size-limit = 256 # KiB; 0 disables, negative means unlimited.
 # HTML only: Content-Security-Policy: script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'

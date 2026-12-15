@@ -25,4 +25,9 @@
     </table>
   </div>
   {%- endif %}
+  {%- if let Some(readme) = readme %}
+  <section class="directory-readme">
+    <div class="readme">{{ readme|trim|safe }}</div>
+  </section>
+  {%- endif %}
 {%- endblock %}

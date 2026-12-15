@@ -12,6 +12,7 @@ use crate::config::{self, SiteConfig};
 use crate::data::RepositoryPort;
 use crate::error::{AppError, DomainError};
 use crate::format::utc_time_without_zone;
+use crate::markdown::{PREVIEW_LIMIT, render_markdown_document};
 use crate::web::AppState;
 
 use super::{Layout, plain_text_response, tsv_field, wants_plain_text};
@@ -38,6 +39,7 @@ struct RepoListTemplate<'a> {
     layout: Layout,
     title: &'a str,
     rows: Vec<RepoRow>,
+    readme: Option<String>,
 }
 
 pub async fn handler(
@@ -63,7 +65,8 @@ pub async fn handler(
         return Ok(plain_text_response(out, true));
     }
     let title = config.site.title();
-    let html = render_page(&rows, title)?;
+    let readme = load_readme(&config.site);
+    let html = render_page(&rows, title, readme)?;
     let mut response = Html(html).into_response();
     response
         .headers_mut()
@@ -126,6 +129,17 @@ pub async fn load<R: RepositoryPort>(
     Ok(rows)
 }
 
+/// The configured local Markdown file; missing or unsuitable files show nothing.
+fn load_readme(site: &SiteConfig) -> Option<String> {
+    let path = site.readme()?;
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() > PREVIEW_LIMIT || bytes.contains(&0) {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    Some(render_markdown_document(text))
+}
+
 fn format_updated(row: &RepoListRow) -> String {
     match row.updated {
         _ if row.indexing => "Indexing".to_string(),
@@ -134,7 +148,11 @@ fn format_updated(row: &RepoListRow) -> String {
     }
 }
 
-fn render_page(rows: &[RepoListRow], title: &str) -> Result<String, AppError> {
+fn render_page(
+    rows: &[RepoListRow],
+    title: &str,
+    readme: Option<String>,
+) -> Result<String, AppError> {
     let rows = rows
         .iter()
         .map(|row| RepoRow {
@@ -148,6 +166,7 @@ fn render_page(rows: &[RepoListRow], title: &str) -> Result<String, AppError> {
         layout: Layout::home(title),
         title,
         rows,
+        readme,
     })
 }
 

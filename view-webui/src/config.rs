@@ -89,6 +89,7 @@ struct ServerTable {
 struct SiteTable {
     title: Option<String>,
     description: String,
+    readme: Option<PathBuf>,
     links: Vec<Link>,
     css: Option<PathBuf>,
     csp: bool,
@@ -216,6 +217,9 @@ impl SiteConfig {
         if let Some(css) = &mut config.site.css {
             *css = base.join(&*css);
         }
+        if let Some(readme) = &mut config.site.readme {
+            *readme = base.join(&*readme);
+        }
         Ok(config)
     }
 
@@ -225,6 +229,11 @@ impl SiteConfig {
 
     pub(crate) fn site_description(&self) -> &str {
         self.site.description.trim()
+    }
+
+    /// Local Markdown file shown below the repository list; re-read per request.
+    pub(crate) fn readme(&self) -> Option<&Path> {
+        self.site.readme.as_deref()
     }
 
     pub(crate) fn links(&self) -> &[Link] {
