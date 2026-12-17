@@ -234,18 +234,6 @@ fn walk_path_chain(
     Ok(commits)
 }
 
-pub fn latest_change(
-    conn: &Connection,
-    repo_id: i64,
-    start_hash: &str,
-    target: LogPath<'_>,
-) -> Result<Option<String>> {
-    Ok(path_log(conn, repo_id, start_hash, target, None, 1)?
-        .hashes
-        .into_iter()
-        .next())
-}
-
 fn fetch_limit(limit: usize) -> Result<i64> {
     i64::try_from(limit)
         .ok()

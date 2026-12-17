@@ -6,11 +6,10 @@ mod history;
 mod repository;
 
 pub use error::QueryError;
-pub use history::{HistoryPage, LogPath, latest_change, path_log, root_log};
+pub use history::{HistoryPage, LogPath, path_log, root_log};
 pub use repository::{
-    RefCursor, RefKind, RefPage, RefRecord, RepositoryRecord, ResolvedRev, get_ref, get_repository,
-    head_rev, head_time, list_refs, list_repositories, list_repositories_with_head_time, ref_time,
-    resolve_hash, resolve_ref, resolve_rev,
+    RefCursor, RefKind, RefPage, RefRecord, RepositoryRecord, get_ref, get_repository, head_ref,
+    list_refs, list_repositories_with_head_time, resolve_rev,
 };
 pub use rusqlite::Connection;
 

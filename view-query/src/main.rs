@@ -6,7 +6,7 @@ use std::{
 
 use getopts::Options;
 use view_query::{
-    Connection, HistoryPage, LogPath, QueryError, get_repository, head_rev, open_read_only,
+    Connection, HistoryPage, LogPath, QueryError, get_repository, head_ref, open_read_only,
     path_log, resolve_rev, root_log,
 };
 
@@ -32,7 +32,12 @@ fn parse_args(
     let mut opts = Options::new();
     opts.optopt("t", "", "SQLite database (or VIEW_DATABASE)", "DB");
     opts.optopt("n", "", "Maximum commits to print", "N");
-    opts.optopt("r", "", "Start revision (default branch if omitted)", "REV");
+    opts.optopt(
+        "r",
+        "",
+        "Start at a full ref name or hash prefix (default branch if omitted)",
+        "REV",
+    );
     opts.optopt("a", "", "Continue after this commit (exclusive)", "AFTER");
     opts.optflag(
         "N",
@@ -96,17 +101,20 @@ fn parse_args(
 
 /// One query as a caller would issue it: resolve the repository and revision,
 /// then read the history, all in one database snapshot. Returns the revision
-/// name that was used (the full ref name for the default branch).
+/// that was used (the full ref name for the default branch).
 fn query(conn: &mut Connection, args: &Args) -> Result<(String, HistoryPage), QueryError> {
     let tx = conn.transaction()?;
     let repo = get_repository(&tx, &args.repo)?.ok_or(QueryError::RepoNotFound)?;
-    let rev = match args.rev.as_deref() {
-        Some(rev) => resolve_rev(&tx, repo.id, rev)?,
-        None => head_rev(&tx, &repo, None)?,
+    let (rev, hash) = match args.rev.as_deref() {
+        Some(rev) => (rev.to_owned(), resolve_rev(&tx, repo.id, rev)?),
+        None => {
+            let head = head_ref(&tx, &repo, None)?.ok_or(QueryError::RevNotFound)?;
+            (head.full_name, head.commit_hash)
+        }
     };
     let after = args.after.as_deref();
     let page = match args.path.as_deref() {
-        None => root_log(&tx, repo.id, &rev.commit_hash, after, args.limit)?,
+        None => root_log(&tx, repo.id, &hash, after, args.limit)?,
         Some(path) => {
             let target = if let Some(dir) = path.strip_suffix('/') {
                 LogPath::Tree(dir)
@@ -115,11 +123,11 @@ fn query(conn: &mut Connection, args: &Args) -> Result<(String, HistoryPage), Qu
             } else {
                 LogPath::Blob(path)
             };
-            path_log(&tx, repo.id, &rev.commit_hash, target, after, args.limit)?
+            path_log(&tx, repo.id, &hash, target, after, args.limit)?
         }
     };
     tx.commit()?;
-    Ok((rev.input, page))
+    Ok((rev, page))
 }
 
 fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {

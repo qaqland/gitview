@@ -79,7 +79,7 @@ synced_at() { sqlite3 "$dir/db" 'SELECT synced_at FROM repositories;'; }
 	assert_success
 	assert_output "$old"
 	tip=$(git -C "$repo" rev-parse main)
-	run "$query" -t "$dir/db" -r only-topic merges
+	run "$query" -t "$dir/db" -r refs/tags/only-topic merges
 	assert_success
 	assert_output "$tip"
 }

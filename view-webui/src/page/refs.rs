@@ -12,42 +12,23 @@ use super::{
 };
 use serde::Deserialize;
 
-use crate::data::{RefCursor, RefRecord, RepositoryPort, RepositoryRecord, short_hash};
-use crate::error::{AppError, DomainError};
+use crate::data::{RefCursor, RefKind, RefPage, RepositoryPort, short_hash};
+use crate::error::AppError;
 use crate::format::utc_time_without_zone;
-use crate::url::{display_rev, path_route, query as url_query, repo_route};
+use crate::url::{display_rev, path_route, query as url_query, repo_route, url_rev};
 use crate::web::AppState;
 
 const PAGE_LIMIT: usize = 50;
-
-#[derive(Clone, Debug)]
-pub struct RefsPage {
-    pub repo: RepositoryRecord,
-    pub refs: Vec<RefRecord>,
-    pub next_after: Option<RefCursor>,
-}
 
 #[derive(Deserialize)]
 pub struct RefsQuery {
     after: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum RefKind {
-    Branches,
-    Tags,
-}
-
-impl RefKind {
-    fn title(self) -> &'static str {
-        match self {
-            Self::Branches => "Branches",
-            Self::Tags => "Tags",
-        }
-    }
-
-    fn is_tag(self) -> bool {
-        self == Self::Tags
+fn title(kind: RefKind) -> &'static str {
+    match kind {
+        RefKind::Branch => "Branches",
+        RefKind::Tag => "Tags",
     }
 }
 
@@ -76,7 +57,7 @@ pub async fn tags_handler(
     query: Result<Query<RefsQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    respond(state, repo_name, RefKind::Tags, query, headers).await
+    respond(state, repo_name, RefKind::Tag, query, headers).await
 }
 
 pub async fn branches_handler(
@@ -85,7 +66,7 @@ pub async fn branches_handler(
     query: Result<Query<RefsQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    respond(state, repo_name, RefKind::Branches, query, headers).await
+    respond(state, repo_name, RefKind::Branch, query, headers).await
 }
 
 async fn respond(
@@ -107,7 +88,9 @@ async fn respond(
         }
     };
     let paginated = after.is_some();
-    let page = load_page(&state.repo_port, &repo, kind, after)
+    let page = state
+        .repo_port
+        .list_refs(repo.id, kind, after, PAGE_LIMIT)
         .await
         .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
 
@@ -129,12 +112,12 @@ async fn respond(
     }
 
     let default = super::default_rev(&state, &repo).await.unwrap_or_default();
-    let title = kind.title();
+    let title = title(kind);
     let layout = Layout::new(
         format!("{repo_name} - {title}"),
         Some(build_header(&repo_name, kind, &default)),
     );
-    let html = render_page(&page, kind, paginated, &default, layout)?;
+    let html = render_page(&repo_name, &page, kind, paginated, &default, layout)?;
     let mut response = Html(html).into_response();
     response
         .headers_mut()
@@ -152,8 +135,8 @@ fn build_header(repo_name: &str, kind: RefKind, default: &str) -> PageHeader {
             path_route(repo_name, "log", default, ""),
         ));
     }
-    for other in [RefKind::Tags, RefKind::Branches] {
-        let label = other.title();
+    for other in [RefKind::Tag, RefKind::Branch] {
+        let label = title(other);
         actions.push(if other == kind {
             ActionItem::current(label)
         } else {
@@ -164,43 +147,19 @@ fn build_header(repo_name: &str, kind: RefKind, default: &str) -> PageHeader {
     header
 }
 
-async fn load_page<R: RepositoryPort>(
-    repo_port: &R,
-    repo: &RepositoryRecord,
-    kind: RefKind,
-    after: Option<RefCursor>,
-) -> Result<RefsPage, DomainError> {
-    let (refs, next_after) = repo_port
-        .list_refs(repo.id, i64::from(kind.is_tag()), after, PAGE_LIMIT)
-        .await?;
-    Ok(RefsPage {
-        repo: repo.clone(),
-        refs,
-        next_after,
-    })
-}
-
-fn ref_url_rev(reference: &RefRecord, is_tag: bool) -> String {
-    if is_tag {
-        format!("tag/{}", reference.show_name)
-    } else {
-        reference.show_name.clone()
-    }
-}
-
 fn render_page(
-    page: &RefsPage,
+    repo: &str,
+    page: &RefPage,
     kind: RefKind,
     paginated: bool,
     default: &str,
     layout: Layout,
 ) -> Result<String, AppError> {
-    let repo = &page.repo.name;
     let rows = page
         .refs
         .iter()
         .map(|reference| {
-            let rev = ref_url_rev(reference, kind.is_tag());
+            let rev = url_rev(&reference.full_name);
             RefRow {
                 name: display_rev(&rev),
                 href: path_route(repo, "tree", &rev, ""),
@@ -211,14 +170,14 @@ fn render_page(
             }
         })
         .collect();
-    let list_href = format!("{}/-/{}", repo_route(repo), kind.title().to_lowercase());
+    let list_href = format!("{}/-/{}", repo_route(repo), title(kind).to_lowercase());
     let next_href = page
         .next_after
         .as_ref()
         .map(|next| url_query(&list_href, &[("after", &next.to_string())]));
     super::render(&RefsTemplate {
         layout,
-        title: kind.title(),
+        title: title(kind),
         rows,
         first_href: if paginated { list_href } else { String::new() },
         next_href,

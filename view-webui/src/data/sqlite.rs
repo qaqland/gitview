@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use deadpool_sqlite::{Config, Hook, HookError, Pool, Runtime};
-use view_query::{LogPath, QueryError, RefKind};
+use view_query::{LogPath, QueryError};
 
 use crate::data::{
-    HistoryPage, RefCursor, RefRecord, RepositoryPort, RepositoryRecord, ResolvedRev,
+    HistoryPage, RefCursor, RefKind, RefPage, RepositoryPort, RepositoryRecord, ResolvedRev,
 };
 use crate::error::DomainError;
+use crate::url::{query_rev, url_rev};
 
 #[derive(Clone)]
 pub struct SqliteRepository {
@@ -87,9 +88,10 @@ impl RepositoryPort for SqliteRepository {
         let repo = repo.clone();
         let preferred = preferred.map(str::to_owned);
         self.interact("sqlite.default_rev", move |conn| {
-            let rev =
-                view_query::head_rev(conn, &repo, preferred.as_deref()).map_err(query_error)?;
-            Ok(url_rev(&rev.input))
+            let head = view_query::head_ref(conn, &repo, preferred.as_deref())
+                .map_err(query_error)?
+                .ok_or(DomainError::RevNotFound)?;
+            Ok(url_rev(&head.full_name))
         })
         .await
     }
@@ -97,15 +99,11 @@ impl RepositoryPort for SqliteRepository {
     async fn resolve_rev(&self, repo_id: i64, rev: &str) -> Result<ResolvedRev, DomainError> {
         let rev = rev.to_string();
         self.interact("sqlite.resolve_rev", move |conn| {
-            let resolved = if rev.len() >= 8 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
-                view_query::resolve_hash(conn, repo_id, &rev)
-            } else {
-                view_query::resolve_ref(conn, repo_id, &full_ref_name(&rev))
-            }
-            .map_err(query_error)?;
+            let commit_hash =
+                view_query::resolve_rev(conn, repo_id, &query_rev(&rev)).map_err(query_error)?;
             Ok(ResolvedRev {
                 input: rev,
-                commit_hash: resolved.commit_hash,
+                commit_hash,
             })
         })
         .await
@@ -113,38 +111,22 @@ impl RepositoryPort for SqliteRepository {
 
     async fn has_ref(&self, repo_id: i64, full_name: &str) -> Result<bool, DomainError> {
         let full_name = full_name.to_string();
-        let exists = self
-            .interact("sqlite.has_ref", move |conn| {
-                let exists = match view_query::resolve_ref(conn, repo_id, &full_name) {
-                    Ok(_) => true,
-                    Err(QueryError::RevNotFound) => false,
-                    Err(error) => return Err(query_error(error)),
-                };
-                Ok(exists)
-            })
-            .await?;
-        Ok(exists)
+        self.interact("sqlite.has_ref", move |conn| {
+            let found = view_query::get_ref(conn, repo_id, &full_name).map_err(query_error)?;
+            Ok(found.is_some())
+        })
+        .await
     }
 
     async fn list_refs(
         &self,
         repo_id: i64,
-        ref_type: i64,
+        kind: RefKind,
         after: Option<RefCursor>,
         limit: usize,
-    ) -> Result<(Vec<RefRecord>, Option<RefCursor>), DomainError> {
-        let kind = if ref_type == 0 {
-            RefKind::Branch
-        } else {
-            RefKind::Tag
-        };
+    ) -> Result<RefPage, DomainError> {
         self.interact("sqlite.list_refs", move |conn| {
-            let page = view_query::list_refs(conn, repo_id, kind, after.as_ref(), limit)
-                .map_err(query_error)?;
-            Ok((
-                page.refs.into_iter().map(map_ref).collect(),
-                page.next_after,
-            ))
+            view_query::list_refs(conn, repo_id, kind, after.as_ref(), limit).map_err(query_error)
         })
         .await
     }
@@ -191,43 +173,17 @@ impl RepositoryPort for SqliteRepository {
     }
 }
 
-fn map_ref(record: view_query::RefRecord) -> RefRecord {
-    RefRecord {
-        full_name: record.full_name,
-        show_name: record.show_name.replace('/', ":"),
-        commit_hash: record.commit_hash,
-        time: record.time,
-    }
-}
-
-/// Branch names travel as `:` in URLs, tags are prefixed with `tag/`.
-fn full_ref_name(rev: &str) -> String {
-    let name = rev.replace(':', "/");
-    match name.strip_prefix("tag/") {
-        Some(tag) => format!("refs/tags/{tag}"),
-        None => format!("refs/heads/{name}"),
-    }
-}
-
-fn url_rev(full_name: &str) -> String {
-    if let Some(tag) = full_name.strip_prefix("refs/tags/") {
-        format!("tag/{}", tag.replace('/', ":"))
-    } else {
-        full_name
-            .strip_prefix("refs/heads/")
-            .unwrap_or(full_name)
-            .replace('/', ":")
-    }
-}
-
 fn query_error(err: QueryError) -> DomainError {
     match err {
         QueryError::RepoNotFound => DomainError::RepoNotFound,
         QueryError::InvalidLogPath => DomainError::PathNotFound,
-        QueryError::RevNotFound
-        | QueryError::InvalidHash
-        | QueryError::InvalidLimit
-        | QueryError::InvalidCursor => DomainError::RevNotFound,
+        QueryError::RevNotFound | QueryError::InvalidHash | QueryError::InvalidCursor => {
+            DomainError::RevNotFound
+        }
+        // Callers validate limits and parse cursors before querying.
+        err @ (QueryError::InvalidLimit | QueryError::InvalidRefCursor) => {
+            DomainError::Internal(err.to_string())
+        }
         QueryError::AmbiguousHash => DomainError::AmbiguousHash,
         QueryError::IncompleteIndex(reason) => {
             DomainError::Internal(format!("index is incomplete or inconsistent: {reason}"))

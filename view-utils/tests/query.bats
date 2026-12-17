@@ -37,7 +37,7 @@ assert_history() {
 	for repo in linear merges paths refs; do
 		echo "repo: $repo"
 		use_fixture "$repo"
-		run "$query" -n "$ALL" -r main "$repo"
+		run "$query" -n "$ALL" -r refs/heads/main "$repo"
 		assert_success
 		assert_output "$(git rev-list --first-parent main)"
 	done
@@ -113,12 +113,12 @@ assert_history() {
 @test "merges: history follows the selected branch's first parents" {
 	use_named merges
 	assert_history 'm3 m2 m1' merges -- main.txt
-	assert_history 'm2 m1' -r topic merges -- main.txt
+	assert_history 'm2 m1' -r refs/heads/topic merges -- main.txt
 }
 
 @test "merges: a path only on an unmerged branch" {
 	use_named merges
-	assert_history 't1' -r topic merges -- topic.txt
+	assert_history 't1' -r refs/heads/topic merges -- topic.txt
 	assert_history '' merges -- topic.txt
 }
 
@@ -143,31 +143,31 @@ assert_pages() {
 
 @test "pagination: a sparse file on a long history" {
 	use_fixture linear
-	assert_pages 3 main my.txt
+	assert_pages 3 refs/heads/main my.txt
 }
 
 @test "pagination: whole history across merges" {
 	use_fixture merges
-	assert_pages 1 main
-	assert_pages 3 main
+	assert_pages 1 refs/heads/main
+	assert_pages 3 refs/heads/main
 }
 
 @test "pagination: a file and a directory" {
 	use_fixture merges
-	assert_pages 1 main main.txt
+	assert_pages 1 refs/heads/main main.txt
 	use_fixture paths
-	assert_pages 1 main docs/
+	assert_pages 1 refs/heads/main docs/
 }
 
 @test "pagination: -N across file and directory changes" {
 	use_fixture paths
-	assert_pages 1 main -N a
-	assert_pages 2 main -N b
+	assert_pages 1 refs/heads/main -N a
+	assert_pages 2 refs/heads/main -N b
 }
 
 @test "pagination: on an unmerged branch" {
 	use_fixture merges
-	assert_pages 1 topic main.txt
+	assert_pages 1 refs/heads/topic main.txt
 }
 
 assert_revision() {
@@ -178,16 +178,18 @@ assert_revision() {
 	assert_output "$expected"
 }
 
-@test "rev: -r resolves short and full branch names" {
+@test "rev: -r resolves full branch names but not short ones" {
 	use_fixture merges
-	assert_revision side
 	assert_revision refs/heads/side
+	run "$query" -r side merges
+	assert_failure
+	assert_output --partial 'revision not found'
 }
 
 @test "rev: -r resolves lightweight and annotated tags" {
 	local rev
 	use_fixture refs
-	for rev in tag-00050 refs/tags/tag-00050 annotated-00040 refs/tags/annotated-00040; do
+	for rev in refs/tags/tag-00050 refs/tags/annotated-00040; do
 		echo "rev: $rev"
 		assert_revision "$rev"
 	done

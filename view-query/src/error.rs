@@ -16,6 +16,8 @@ pub enum QueryError {
     InvalidLimit,
     #[error("cursor is not on the requested history chain")]
     InvalidCursor,
+    #[error("malformed refs cursor")]
+    InvalidRefCursor,
     #[error("index is incomplete or inconsistent: {0}")]
     IncompleteIndex(&'static str),
     #[error("sqlite error: {0}")]

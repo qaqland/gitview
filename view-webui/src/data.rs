@@ -9,20 +9,12 @@ pub mod sqlite;
 
 pub use git::GitRepository;
 pub use sqlite::SqliteRepository;
-pub use view_query::{HistoryPage, RefCursor, RepositoryRecord};
+pub use view_query::{HistoryPage, RefCursor, RefKind, RefPage, RefRecord, RepositoryRecord};
 
 #[derive(Clone, Debug)]
 pub struct ResolvedRev {
     pub input: String,
     pub commit_hash: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct RefRecord {
-    pub full_name: String,
-    pub show_name: String,
-    pub commit_hash: String,
-    pub time: i64,
 }
 
 #[async_trait]
@@ -41,14 +33,14 @@ pub trait RepositoryPort: Send + Sync + 'static {
     async fn resolve_rev(&self, repo_id: i64, rev: &str) -> Result<ResolvedRev, DomainError>;
     /// Whether this exact full ref name exists; used to check the configuration.
     async fn has_ref(&self, repo_id: i64, full_name: &str) -> Result<bool, DomainError>;
-    /// Newest first; also returns the cursor of the next page, if any.
+    /// Newest first.
     async fn list_refs(
         &self,
         repo_id: i64,
-        ref_type: i64,
+        kind: RefKind,
         after: Option<RefCursor>,
         limit: usize,
-    ) -> Result<(Vec<RefRecord>, Option<RefCursor>), DomainError>;
+    ) -> Result<RefPage, DomainError>;
 
     async fn root_log(
         &self,

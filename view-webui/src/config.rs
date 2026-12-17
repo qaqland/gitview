@@ -275,7 +275,7 @@ impl SiteConfig {
     }
 
     /// Full name of the configured ref; the recorded HEAD and further fallbacks
-    /// are up to `view_query::head_rev`.
+    /// are up to `view_query::head_ref`.
     pub fn default_ref(&self, repo: &str) -> Option<&str> {
         let name = self.repos.get(repo)?.default_ref.as_ref()?;
         Some(&name.0)

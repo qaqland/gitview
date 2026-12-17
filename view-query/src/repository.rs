@@ -27,13 +27,7 @@ pub struct RefRecord {
     pub time: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResolvedRev {
-    pub input: String,
-    pub commit_hash: String,
-}
-
-pub fn list_repositories(conn: &Connection) -> Result<Vec<RepositoryRecord>> {
+fn list_repositories(conn: &Connection) -> Result<Vec<RepositoryRecord>> {
     let mut stmt = conn.prepare_cached(
         "SELECT repository_id
               , repository_name
@@ -66,46 +60,12 @@ pub fn get_repository(conn: &Connection, name: &str) -> Result<Option<Repository
 /// The repository's default ref: `preferred` (a caller override such as
 /// `default-ref`), then the recorded HEAD, then `main`/`master`, then the newest
 /// branch, then the newest tag. Short names mean branches. A `preferred` that
-/// does not exist is skipped silently; `ResolvedRev::input` is the chosen full
-/// name, so callers can detect that fallback.
-pub fn head_rev(
+/// does not exist is skipped silently; compare `full_name` to detect that.
+pub fn head_ref(
     conn: &Connection,
     repo: &RepositoryRecord,
     preferred: Option<&str>,
-) -> Result<ResolvedRev> {
-    head_ref(conn, repo, preferred)?
-        .map(|(rev, _)| rev)
-        .ok_or(QueryError::RevNotFound)
-}
-
-/// Timestamp of the ref [`head_rev`] chooses, or `None` for a repository without refs.
-pub fn head_time(
-    conn: &Connection,
-    repo: &RepositoryRecord,
-    preferred: Option<&str>,
-) -> Result<Option<i64>> {
-    Ok(head_ref(conn, repo, preferred)?.map(|(_, time)| time))
-}
-
-/// List all repositories together with each repository's [`head_time`] in a single query session.
-pub fn list_repositories_with_head_time<'a>(
-    conn: &Connection,
-    mut preferred: impl FnMut(&str) -> Option<&'a str>,
-) -> Result<Vec<(RepositoryRecord, Option<i64>)>> {
-    let repos = list_repositories(conn)?;
-    let mut rows = Vec::with_capacity(repos.len());
-    for repo in repos {
-        let time = head_time(conn, &repo, preferred(&repo.name))?;
-        rows.push((repo, time));
-    }
-    Ok(rows)
-}
-
-fn head_ref(
-    conn: &Connection,
-    repo: &RepositoryRecord,
-    preferred: Option<&str>,
-) -> Result<Option<(ResolvedRev, i64)>> {
+) -> Result<Option<RefRecord>> {
     let full = |name: &str| {
         if name.starts_with("refs/") {
             name.to_owned()
@@ -123,6 +83,7 @@ fn head_ref(
                   , (4, 'refs/heads/master')
          )
          SELECT r.full_name
+              , r.show_name
               , c.commit_hash
               , r.ref_time
            FROM refs AS r
@@ -150,16 +111,24 @@ fn head_ref(
     let chosen = stmt
         .query_row(
             params![repo.id, preferred.map(full), repo.head.as_deref().map(full)],
-            |row| {
-                let rev = ResolvedRev {
-                    input: row.get(0)?,
-                    commit_hash: row.get(1)?,
-                };
-                Ok((rev, row.get(2)?))
-            },
+            read_ref,
         )
         .optional()?;
     Ok(chosen)
+}
+
+/// Every repository with the time of its [`head_ref`], in one query session.
+pub fn list_repositories_with_head_time<'a>(
+    conn: &Connection,
+    mut preferred: impl FnMut(&str) -> Option<&'a str>,
+) -> Result<Vec<(RepositoryRecord, Option<i64>)>> {
+    let repos = list_repositories(conn)?;
+    let mut rows = Vec::with_capacity(repos.len());
+    for repo in repos {
+        let time = head_ref(conn, &repo, preferred(&repo.name))?.map(|r| r.time);
+        rows.push((repo, time));
+    }
+    Ok(rows)
 }
 
 /// Position in a ref list: the last returned ref's time and show name.
@@ -180,10 +149,10 @@ impl std::str::FromStr for RefCursor {
     type Err = QueryError;
 
     fn from_str(s: &str) -> Result<Self> {
-        let (time, name) = s.split_once(':').ok_or(QueryError::InvalidCursor)?;
-        let time = time.parse().map_err(|_| QueryError::InvalidCursor)?;
+        let (time, name) = s.split_once(':').ok_or(QueryError::InvalidRefCursor)?;
+        let time = time.parse().map_err(|_| QueryError::InvalidRefCursor)?;
         if name.is_empty() {
-            return Err(QueryError::InvalidCursor);
+            return Err(QueryError::InvalidRefCursor);
         }
         Ok(Self {
             time,
@@ -233,14 +202,7 @@ pub fn list_refs(
           LIMIT ?5;",
     )?;
     let mut refs = stmt
-        .query_map(params![repo_id, kind as i64, time, name, fetch], |row| {
-            Ok(RefRecord {
-                full_name: row.get(0)?,
-                show_name: row.get(1)?,
-                commit_hash: row.get(2)?,
-                time: row.get(3)?,
-            })
-        })?
+        .query_map(params![repo_id, kind as i64, time, name, fetch], read_ref)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let next_after = (refs.len() > limit && limit > 0).then(|| {
         let last = &refs[limit - 1];
@@ -267,78 +229,25 @@ pub fn get_ref(conn: &Connection, repo_id: i64, full_name: &str) -> Result<Optio
             AND r.full_name = ?2;",
     )?;
     let record = stmt
-        .query_row(params![repo_id, full_name], |row| {
-            Ok(RefRecord {
-                full_name: row.get(0)?,
-                show_name: row.get(1)?,
-                commit_hash: row.get(2)?,
-                time: row.get(3)?,
-            })
-        })
+        .query_row(params![repo_id, full_name], read_ref)
         .optional()?;
     Ok(record)
 }
 
-/// Timestamp of an exact full ref name, or the latest ref when no name is supplied.
-pub fn ref_time(conn: &Connection, repo_id: i64, full_name: Option<&str>) -> Result<Option<i64>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT MAX(ref_time)
-           FROM refs
-          WHERE repository_id = ?1
-            AND (?2 IS NULL OR full_name = ?2);",
-    )?;
-    let time = stmt.query_row(params![repo_id, full_name], |row| row.get(0))?;
-    Ok(time)
-}
-
-pub fn resolve_ref(conn: &Connection, repo_id: i64, full_name: &str) -> Result<ResolvedRev> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT c.commit_hash
-           FROM refs AS r
-           JOIN commits AS c
-             ON c.commit_id = r.commit_id
-            AND c.repository_id = r.repository_id
-          WHERE r.repository_id = ?1
-            AND r.full_name = ?2;",
-    )?;
-    let hash = stmt
-        .query_row(params![repo_id, full_name], |row| row.get(0))
-        .optional()?;
-    let resolved = ResolvedRev {
-        input: full_name.to_owned(),
-        commit_hash: hash.ok_or(QueryError::RevNotFound)?,
-    };
-    Ok(resolved)
-}
-
-pub fn resolve_rev(conn: &Connection, repo_id: i64, rev: &str) -> Result<ResolvedRev> {
+/// Commit hash of a full ref name (`refs/...`) or of a hash prefix of at
+/// least 8 digits. Short names are not guessed; callers spell them out.
+pub fn resolve_rev(conn: &Connection, repo_id: i64, rev: &str) -> Result<String> {
     if rev.starts_with("refs/") {
-        return resolve_ref(conn, repo_id, rev);
-    }
-    for namespace in ["heads", "tags"] {
-        match resolve_ref(conn, repo_id, &format!("refs/{namespace}/{rev}")) {
-            Ok(mut resolved) => {
-                resolved.input = rev.to_owned();
-                return Ok(resolved);
-            }
-            Err(QueryError::RevNotFound) => {}
-            Err(err) => return Err(err),
+        get_ref(conn, repo_id, rev)?
+            .map(|r| r.commit_hash)
+            .ok_or(QueryError::RevNotFound)
+    } else {
+        match commit_by_prefix(conn, repo_id, rev) {
+            Ok((_, hash)) => Ok(hash),
+            Err(QueryError::InvalidHash) => Err(QueryError::RevNotFound),
+            Err(err) => Err(err),
         }
     }
-    if rev.len() >= 8 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
-        resolve_hash(conn, repo_id, rev)
-    } else {
-        Err(QueryError::RevNotFound)
-    }
-}
-
-pub fn resolve_hash(conn: &Connection, repo_id: i64, prefix: &str) -> Result<ResolvedRev> {
-    let (_, commit_hash) = commit_by_prefix(conn, repo_id, prefix)?;
-    let resolved = ResolvedRev {
-        input: prefix.to_owned(),
-        commit_hash,
-    };
-    Ok(resolved)
 }
 
 /// Only published commits: a sync writes commits before it publishes them,
@@ -387,4 +296,13 @@ fn read_repository(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepositoryRecord
         published_commit_id: row.get(4)?,
     };
     Ok(repository)
+}
+
+fn read_ref(row: &rusqlite::Row<'_>) -> rusqlite::Result<RefRecord> {
+    Ok(RefRecord {
+        full_name: row.get(0)?,
+        show_name: row.get(1)?,
+        commit_hash: row.get(2)?,
+        time: row.get(3)?,
+    })
 }

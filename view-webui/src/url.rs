@@ -36,6 +36,31 @@ pub fn query(route: &str, pairs: &[(&str, &str)]) -> String {
     )
 }
 
+/// URL rev to view-query's form: hashes stay, branch names use `:` for `/`,
+/// tags carry a `tag/` prefix.
+pub fn query_rev(rev: &str) -> String {
+    if rev.len() >= 8 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return rev.to_owned();
+    }
+    let name = rev.replace(':', "/");
+    match name.strip_prefix("tag/") {
+        Some(tag) => format!("refs/tags/{tag}"),
+        None => format!("refs/heads/{name}"),
+    }
+}
+
+/// Inverse of [`query_rev`] for a full ref name.
+pub fn url_rev(full_name: &str) -> String {
+    if let Some(tag) = full_name.strip_prefix("refs/tags/") {
+        format!("tag/{}", tag.replace('/', ":"))
+    } else {
+        full_name
+            .strip_prefix("refs/heads/")
+            .unwrap_or(full_name)
+            .replace('/', ":")
+    }
+}
+
 pub fn display_rev(rev: &str) -> String {
     rev.strip_prefix("tag/").unwrap_or(rev).replace(':', "/")
 }
@@ -80,5 +105,18 @@ mod tests {
         assert!(!valid_path("../file"));
         assert!(!valid_path("a//b"));
         assert!(valid_path("a/#?%.txt"));
+    }
+
+    #[test]
+    fn revs_convert_between_url_and_full_names() {
+        for (url, full) in [
+            ("main", "refs/heads/main"),
+            ("fix:issue-1", "refs/heads/fix/issue-1"),
+            ("tag/v1:rc", "refs/tags/v1/rc"),
+        ] {
+            assert_eq!(query_rev(url), full);
+            assert_eq!(url_rev(full), url);
+        }
+        assert_eq!(query_rev("DEADBEEF"), "DEADBEEF");
     }
 }
