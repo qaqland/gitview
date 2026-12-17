@@ -143,7 +143,7 @@ fn head_ref(
                     WHERE repository_id = ?1
                     ORDER BY ref_type
                            , ref_time DESC
-                           , full_name
+                           , show_name
                     LIMIT 1)
                 );",
     )?;
@@ -162,41 +162,59 @@ fn head_ref(
     Ok(chosen)
 }
 
-pub fn list_refs(conn: &Connection, repo_id: i64, kind: RefKind) -> Result<Vec<RefRecord>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT r.full_name
-              , r.show_name
-              , c.commit_hash
-              , r.ref_time
-           FROM refs AS r
-           JOIN commits AS c
-             ON c.commit_id = r.commit_id
-            AND c.repository_id = r.repository_id
-          WHERE r.repository_id = ?1
-            AND r.ref_type = ?2
-          ORDER BY r.ref_time DESC
-                 , r.show_name;",
-    )?;
-    let refs = stmt
-        .query_map(params![repo_id, kind as i64], |row| {
-            let record = RefRecord {
-                full_name: row.get(0)?,
-                show_name: row.get(1)?,
-                commit_hash: row.get(2)?,
-                time: row.get(3)?,
-            };
-            Ok(record)
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(refs)
+/// Position in a ref list: the last returned ref's time and show name.
+/// Text form is `TIME:NAME`; Git forbids `:` in ref names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefCursor {
+    pub time: i64,
+    pub show_name: String,
 }
 
-pub fn list_refs_limited(
+impl std::fmt::Display for RefCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.time, self.show_name)
+    }
+}
+
+impl std::str::FromStr for RefCursor {
+    type Err = QueryError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let (time, name) = s.split_once(':').ok_or(QueryError::InvalidCursor)?;
+        let time = time.parse().map_err(|_| QueryError::InvalidCursor)?;
+        if name.is_empty() {
+            return Err(QueryError::InvalidCursor);
+        }
+        Ok(Self {
+            time,
+            show_name: name.to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RefPage {
+    pub refs: Vec<RefRecord>,
+    /// Cursor of the last returned ref when another page exists.
+    pub next_after: Option<RefCursor>,
+}
+
+/// Newest first, then by name. `after` is exclusive and need not name an
+/// existing ref, so pages stay stable while refs move or disappear.
+pub fn list_refs(
     conn: &Connection,
     repo_id: i64,
     kind: RefKind,
+    after: Option<&RefCursor>,
     limit: usize,
-) -> Result<Vec<RefRecord>> {
+) -> Result<RefPage> {
+    let fetch = i64::try_from(limit)
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .ok_or(QueryError::InvalidLimit)?;
+    // The first page starts after (MAX, ''), so one statement keeps the
+    // ref_time range seek on idx_refs_list.
+    let (time, name) = after.map_or((i64::MAX, ""), |c| (c.time, c.show_name.as_str()));
     let mut stmt = conn.prepare_cached(
         "SELECT r.full_name
               , r.show_name
@@ -208,22 +226,31 @@ pub fn list_refs_limited(
             AND c.repository_id = r.repository_id
           WHERE r.repository_id = ?1
             AND r.ref_type = ?2
+            AND r.ref_time <= ?3
+            AND (r.ref_time < ?3 OR r.show_name > ?4)
           ORDER BY r.ref_time DESC
                  , r.show_name
-          LIMIT ?3;",
+          LIMIT ?5;",
     )?;
-    let refs = stmt
-        .query_map(params![repo_id, kind as i64, limit as i64], |row| {
-            let record = RefRecord {
+    let mut refs = stmt
+        .query_map(params![repo_id, kind as i64, time, name, fetch], |row| {
+            Ok(RefRecord {
                 full_name: row.get(0)?,
                 show_name: row.get(1)?,
                 commit_hash: row.get(2)?,
                 time: row.get(3)?,
-            };
-            Ok(record)
+            })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(refs)
+    let next_after = (refs.len() > limit && limit > 0).then(|| {
+        let last = &refs[limit - 1];
+        RefCursor {
+            time: last.time,
+            show_name: last.show_name.clone(),
+        }
+    });
+    refs.truncate(limit);
+    Ok(RefPage { refs, next_after })
 }
 
 pub fn get_ref(conn: &Connection, repo_id: i64, full_name: &str) -> Result<Option<RefRecord>> {

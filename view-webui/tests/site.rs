@@ -69,7 +69,7 @@ async fn unpublished_repo_is_unavailable_until_publication() {
 
     let app = router(state(db, AppConfig::default()));
     html(&app, "/", StatusCode::OK).await;
-    for uri in ["/paths", "/paths/-/tree/main", "/paths/-/refs"] {
+    for uri in ["/paths", "/paths/-/tree/main", "/paths/-/branches"] {
         html(&app, uri, StatusCode::SERVICE_UNAVAILABLE).await;
     }
     snapshot.execute(publication, [tip]).unwrap();

@@ -113,10 +113,12 @@ CREATE TABLE IF NOT EXISTS refs
      , UNIQUE (repository_id, ref_type, show_name)
 ) WITHOUT ROWID, STRICT;
 
-CREATE INDEX IF NOT EXISTS idx_refs_time
+CREATE INDEX IF NOT EXISTS idx_refs_list
     ON refs (
        repository_id
-     , ref_time
+     , ref_type
+     , ref_time DESC
+     , show_name
        );
 
 CREATE INDEX IF NOT EXISTS idx_refs_dirty

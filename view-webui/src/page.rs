@@ -219,7 +219,6 @@ struct ErrorTemplate {
     location: String,
     root_href: String,
     refs_href: String,
-    back_href: String,
 }
 
 pub fn render_error(error: &AppError) -> String {
@@ -264,9 +263,8 @@ pub fn render_error(error: &AppError) -> String {
                 .map(|name| path_route(name, "tree", error.rev.as_deref().unwrap_or(""), ""))
                 .unwrap_or_else(|| "/".to_string()),
             refs_href: repo_name
-                .map(|name| format!("{}/-/refs", repo_route(name)))
+                .map(|name| format!("{}/-/branches", repo_route(name)))
                 .unwrap_or_default(),
-            back_href: error.back_href.clone(),
         })
     };
     html.unwrap_or_else(|_| {
@@ -468,20 +466,6 @@ pub fn parent_path(path: &str) -> String {
         .unwrap_or_default()
 }
 
-pub fn refs_base(repo: &str, mode: &str, path: &str) -> String {
-    let encoded = path
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .map(crate::url::segment)
-        .collect::<Vec<_>>()
-        .join("/");
-    if encoded.is_empty() {
-        format!("{}/-/refs/{mode}", repo_route(repo))
-    } else {
-        format!("{}/-/refs/{mode}/{encoded}", repo_route(repo))
-    }
-}
-
 pub fn format_rev_label(rev: &ResolvedRev) -> String {
     let is_commit = rev.input.len() >= 8 && rev.input.bytes().all(|b| b.is_ascii_hexdigit());
     if is_commit {
@@ -571,7 +555,6 @@ pub fn path_header(
         }))
     };
 
-    let versions_href = refs_base(repo, view.op(), path);
     let repo_base = repo_route(repo);
     let mut actions = match view {
         PathView::Tree => {
@@ -586,7 +569,6 @@ pub fn path_header(
                 vec![
                     ActionItem::current("Tree"),
                     ActionItem::link("History", path_route(repo, "log", rev_input, path)),
-                    ActionItem::link("Versions", versions_href),
                 ]
             }
         }
@@ -602,7 +584,6 @@ pub fn path_header(
                     path_route(repo, "preview", rev_input, path),
                 ));
             }
-            items.push(ActionItem::link("Versions", versions_href));
             items
         }
         PathView::Preview => vec![
@@ -610,7 +591,6 @@ pub fn path_header(
             ActionItem::link("History", path_route(repo, "log", rev_input, path)),
             ActionItem::link("Raw", path_route(repo, "raw", rev_input, path)),
             ActionItem::current("Preview"),
-            ActionItem::link("Versions", versions_href),
         ],
         PathView::Log => {
             if path.is_empty() {
@@ -626,17 +606,12 @@ pub fn path_header(
                         ActionItem::link("Blob", path_route(repo, "blob", rev_input, path)),
                         ActionItem::current("History"),
                         ActionItem::link("Raw", path_route(repo, "raw", rev_input, path)),
-                        ActionItem::link("Versions", versions_href),
                     ],
                     Some(EntryKind::Tree) => vec![
                         ActionItem::link("Tree", path_route(repo, "tree", rev_input, path)),
                         ActionItem::current("History"),
-                        ActionItem::link("Versions", versions_href),
                     ],
-                    _ => vec![
-                        ActionItem::current("History"),
-                        ActionItem::link("Versions", versions_href),
-                    ],
+                    _ => vec![ActionItem::current("History")],
                 }
             }
         }

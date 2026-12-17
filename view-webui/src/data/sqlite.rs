@@ -4,7 +4,9 @@ use async_trait::async_trait;
 use deadpool_sqlite::{Config, Hook, HookError, Pool, Runtime};
 use view_query::{LogPath, QueryError, RefKind};
 
-use crate::data::{HistoryPage, RefRecord, RepositoryPort, RepositoryRecord, ResolvedRev};
+use crate::data::{
+    HistoryPage, RefCursor, RefRecord, RepositoryPort, RepositoryRecord, ResolvedRev,
+};
 use crate::error::DomainError;
 
 #[derive(Clone)]
@@ -124,43 +126,25 @@ impl RepositoryPort for SqliteRepository {
         Ok(exists)
     }
 
-    async fn list_refs(&self, repo_id: i64, ref_type: i64) -> Result<Vec<RefRecord>, DomainError> {
+    async fn list_refs(
+        &self,
+        repo_id: i64,
+        ref_type: i64,
+        after: Option<RefCursor>,
+        limit: usize,
+    ) -> Result<(Vec<RefRecord>, Option<RefCursor>), DomainError> {
         let kind = if ref_type == 0 {
             RefKind::Branch
         } else {
             RefKind::Tag
         };
         self.interact("sqlite.list_refs", move |conn| {
-            let refs = view_query::list_refs(conn, repo_id, kind).map_err(query_error)?;
-            Ok(refs.into_iter().map(map_ref).collect())
-        })
-        .await
-    }
-
-    async fn list_refs_limited(
-        &self,
-        repo_id: i64,
-        ref_type: i64,
-        limit: usize,
-    ) -> Result<Vec<RefRecord>, DomainError> {
-        let kind = if ref_type == 0 {
-            RefKind::Branch
-        } else {
-            RefKind::Tag
-        };
-        self.interact("sqlite.list_refs_limited", move |conn| {
-            let refs =
-                view_query::list_refs_limited(conn, repo_id, kind, limit).map_err(query_error)?;
-            Ok(refs.into_iter().map(map_ref).collect())
-        })
-        .await
-    }
-
-    async fn get_ref(&self, repo_id: i64, rev: &str) -> Result<Option<RefRecord>, DomainError> {
-        let full_name = full_ref_name(rev);
-        self.interact("sqlite.get_ref", move |conn| {
-            let record = view_query::get_ref(conn, repo_id, &full_name).map_err(query_error)?;
-            Ok(record.map(map_ref))
+            let page = view_query::list_refs(conn, repo_id, kind, after.as_ref(), limit)
+                .map_err(query_error)?;
+            Ok((
+                page.refs.into_iter().map(map_ref).collect(),
+                page.next_after,
+            ))
         })
         .await
     }

@@ -93,23 +93,20 @@ a:focus-visible,
 
 /* Keep decorative separators outside the links and attached to the next item. */
 
-.inline-list,
-.quick-refs {
+.inline-list {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0.1rem 0.45rem;
 }
-.inline-list > li,
-.quick-refs > li {
+.inline-list > li {
   display: flex;
   align-items: baseline;
   column-gap: inherit;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.inline-list > li + li::before,
-.quick-refs > li + li::before {
+.inline-list > li + li::before {
   content: "·";
   color: var(--text-muted);
 }
@@ -467,14 +464,6 @@ section + section {
 .refs-list th:nth-child(3),
 .refs-list td:nth-child(3) {
   width: 14rem;
-}
-
-.quick-refs {
-  gap: 0.2rem 0.5rem;
-  margin-bottom: 0.75rem;
-}
-.quick-refs .all-refs {
-  color: var(--text-muted);
 }
 
 .changes-list td:first-child {

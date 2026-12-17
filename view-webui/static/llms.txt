@@ -13,7 +13,7 @@ Read-only Git repository browser.
 - `/{repo}/-/commit/{hash}` — Commit details and diff (HTML)
 - `/{repo}/-/commit/{hash}.diff` — Pure unified diff (untruncated)
 - `/{repo}/-/commit/{hash}.patch` — Standard git format-patch / mbox (untruncated)
-- `/{repo}/-/refs`, `/{repo}/-/branches`, `/{repo}/-/tags` — Branches and tags
+- `/{repo}/-/branches`, `/{repo}/-/tags` — Branches and tags (paginate with `?after=<cursor>`)
 
 Note: Branch names containing `/` use `:` in URLs; tags use the `tag/` prefix (e.g. `tag/v1.0`).
 
@@ -24,6 +24,6 @@ Send `Accept: text/plain` on the following endpoints for tab-separated text (`Va
 - `/` — `name\tupdated_utc\tdescription`
 - `/{repo}/-/tree/{rev}/{path}` — `mode\tsize\tname` (directories end with `/`)
 - `/{repo}/-/log/{rev}/{path}` — `full_hash\ttime_utc\tauthor\tsubject` (trailing `# next: <hash>` when paginated)
-- `/{repo}/-/refs`, `/{repo}/-/branches`, `/{repo}/-/tags` — `full_name\tfull_hash\ttime_utc`
+- `/{repo}/-/branches`, `/{repo}/-/tags` — `full_name\tfull_hash\ttime_utc` (trailing `# next: <cursor>` when paginated; pass it as `?after=`)
 
 For raw file contents and commit diffs, use `/-/raw/`, `.diff`, and `.patch` directly.

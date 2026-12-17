@@ -101,12 +101,6 @@ pub fn router(state: AppState) -> Router {
         .route("/static/view.css", get(css))
         .route("/{repo}", get(page::tree::default_handler))
         .route("/{repo}/-", get(page::tree::default_handler))
-        .route("/{repo}/-/refs", get(page::refs::handler))
-        .route("/{repo}/-/refs/{mode}", get(page::refs::path_root_handler))
-        .route(
-            "/{repo}/-/refs/{mode}/{*path}",
-            get(page::refs::path_handler),
-        )
         .route("/{repo}/-/tags", get(page::refs::tags_handler))
         .route("/{repo}/-/branches", get(page::refs::branches_handler))
         .route("/{repo}/-/tree", get(page::tree::default_handler))

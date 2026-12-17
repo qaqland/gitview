@@ -73,8 +73,8 @@ mod tests {
             "/my%20repo/-/blob/tag/release:1/src/%E6%96%87%20%23%3F%25.txt"
         );
         assert_eq!(
-            query("/repo/-/refs", &[("path", "a#?&%.txt"), ("rev", "tag/v1")]),
-            "/repo/-/refs?path=a%23%3F%26%25.txt&rev=tag%2Fv1"
+            query("/repo/-/tags", &[("path", "a#?&%.txt"), ("rev", "tag/v1")]),
+            "/repo/-/tags?path=a%23%3F%26%25.txt&rev=tag%2Fv1"
         );
         assert_eq!(display_rev("feature:login"), "feature/login");
         assert!(!valid_path("../file"));

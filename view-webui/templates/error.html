@@ -11,10 +11,7 @@
         {%- if refs_href.is_empty() %}Repositories{% else %}Browse version root{% endif -%}
       </a>
       {%- if !refs_href.is_empty() %}
-      <a href="{{ refs_href }}">Branches &amp; tags</a>
-      {%- endif %}
-      {%- if !back_href.is_empty() %}
-      <a href="{{ back_href }}">Return to original version</a>
+      <a href="{{ refs_href }}">Branches</a>
       {%- endif %}
     </nav>
   </section>

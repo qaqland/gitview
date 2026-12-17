@@ -38,12 +38,8 @@ async fn encoded_paths_and_repository_views() {
         "/paths/-/preview/main/docs/%E4%B8%AD%E6%96%87.md",
         "/paths/-/blob/main/docs/%E4%B8%AD%E6%96%87.md",
         "/paths/-/commit/main",
-        "/refs/-/refs",
         "/refs/-/branches",
         "/refs/-/tags",
-        "/refs/-/refs/tree",
-        "/refs/-/refs/blob/my.txt",
-        "/refs/-/refs/preview/my.txt",
         "/refs/-/blob/tag/tag-00001/my.txt",
         "/refs/-/tree/tag/tag-00001",
         "/refs/-/log/tag/tag-00001",
@@ -80,6 +76,42 @@ async fn older_commits_use_the_log_cursor() {
         .find_map(|line| line.strip_prefix("# next: "))
         .expect("pagination cursor");
     html(&app, &format!("{uri}?after={cursor}"), StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn tag_pages_cover_every_tag_once_in_order() {
+    let app = app();
+    let mut rows = Vec::new();
+    let mut uri = "/refs/-/tags".to_string();
+    let mut pages = 0;
+    loop {
+        html(&app, &uri, StatusCode::OK).await;
+        let text = plain(&app, &uri).await;
+        pages += 1;
+        let mut next = None;
+        for line in text.lines() {
+            if let Some(cursor) = line.strip_prefix("# next: ") {
+                next = Some(app::url::query("/refs/-/tags", &[("after", cursor)]));
+            } else {
+                let mut fields = line.split('\t');
+                let name = fields.next().unwrap().to_string();
+                let time = fields.nth(1).unwrap().to_string();
+                rows.push((time, name));
+            }
+        }
+        match next {
+            Some(next) => uri = next,
+            None => break,
+        }
+    }
+    assert!(pages > 1, "fixture should span several pages");
+    let mut expected = rows.clone();
+    expected.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    expected.dedup();
+    assert_eq!(rows, expected);
+    assert_eq!(rows.len(), 90);
+
+    html(&app, "/refs/-/tags?after=nope", StatusCode::BAD_REQUEST).await;
 }
 
 #[tokio::test]
@@ -135,7 +167,6 @@ async fn stylesheet_and_error_responses() {
     ] {
         html(&app, uri, StatusCode::NOT_FOUND).await;
     }
-    html(&app, "/refs/-/refs/unknown", StatusCode::BAD_REQUEST).await;
 }
 
 #[tokio::test]
@@ -159,11 +190,4 @@ async fn file_history_remains_available_after_deletion() {
         StatusCode::OK,
     )
     .await;
-}
-
-#[tokio::test]
-async fn versions_plain_text_includes_all_tags() {
-    let body = plain(&app(), "/refs/-/refs").await;
-    let tag_lines = body.lines().filter(|l| l.starts_with("refs/tags/")).count();
-    assert!(tag_lines >= 90, "expected full TSV tags, got {tag_lines}");
 }

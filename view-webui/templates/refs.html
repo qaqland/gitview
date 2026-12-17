@@ -1,49 +1,8 @@
 {% extends "page.html" %}
 {%- block content %}
-  {%- if quick %}
-  <h1 class="sr-only">{{ title }}</h1>
-  <h2>Branches</h2>
-  {%- if branches.is_empty() %}
-  <p class="muted">No branches.</p>
-  {%- else %}
-  <ul class="quick-refs">
-    {%- for row in branches %}
-    <li>
-      <a class="mono" href="{{ row.href }}">{{ row.name }}</a>
-      {%- if row.default %} <span class="mark">default</span>{% endif %}
-    </li>
-    {%- endfor %}
-    {%- if more_branches %}
-    <li><a class="all-refs" href="{{ all_branches_href }}">All branches</a></li>
-    {%- endif %}
-  </ul>
-  {%- endif %}
-  <h2>Tags</h2>
-  {%- if tags.is_empty() %}
-  <p class="muted">No tags.</p>
-  {%- else %}
-  <ul class="quick-refs">
-    {%- for row in tags %}
-    <li>
-      <a class="mono" href="{{ row.href }}">{{ row.name }}</a>
-      {%- if row.default %} <span class="mark">default</span>{% endif %}
-    </li>
-    {%- endfor %}
-    {%- if more_tags %}
-    <li><a class="all-refs" href="{{ all_tags_href }}">All tags</a></li>
-    {%- endif %}
-  </ul>
-  {%- endif %}
-  <p class="meta">
-    Selecting a version above keeps the current view and path;
-    <a href="{{ all_branches_href }}">Branches</a> and
-    <a href="{{ all_tags_href }}">Tags</a> open the repository root.
-  </p>
-  {%- else %}
   <h1>{{ title }}</h1>
-  {%- if show_branches %}
-  {%- if branches.is_empty() %}
-  <p class="muted">No branches.</p>
+  {%- if rows.is_empty() %}
+  <p class="muted">No {{ title|lower }}.</p>
   {%- else %}
   <div class="scroll-x">
     <table class="list refs-list">
@@ -55,7 +14,7 @@
         </tr>
       </thead>
       <tbody>
-        {%- for row in branches %}
+        {%- for row in rows %}
         <tr>
           <td>
             <a class="mono" href="{{ row.href }}">{{ row.name }}</a>
@@ -69,35 +28,14 @@
     </table>
   </div>
   {%- endif %}
-  {%- endif %}
-  {%- if show_tags %}
-  {%- if tags.is_empty() %}
-  <p class="muted">No tags.</p>
-  {%- else %}
-  <div class="scroll-x">
-    <table class="list refs-list">
-      <thead>
-        <tr>
-          <th scope="col">Name</th>
-          <th scope="col">Commit</th>
-          <th scope="col">Time (UTC)</th>
-        </tr>
-      </thead>
-      <tbody>
-        {%- for row in tags %}
-        <tr>
-          <td>
-            <a class="mono" href="{{ row.href }}">{{ row.name }}</a>
-            {%- if row.default %} <span class="mark">default</span>{% endif %}
-          </td>
-          <td class="hash"><a href="{{ row.commit_href }}">{{ row.short }}</a></td>
-          <td class="num muted">{{ row.time }}</td>
-        </tr>
-        {%- endfor %}
-      </tbody>
-    </table>
-  </div>
-  {%- endif %}
-  {%- endif %}
+  {%- if !first_href.is_empty() || next_href.is_some() %}
+  <nav class="actions pages" aria-label="{{ title }} pages">
+    {%- if !first_href.is_empty() %}
+    <a href="{{ first_href }}">Latest {{ title|lower }}</a>
+    {%- endif %}
+    {%- if let Some(next_href) = next_href %}
+    <a href="{{ next_href }}">Older {{ title|lower }}</a>
+    {%- endif %}
+  </nav>
   {%- endif %}
 {%- endblock %}

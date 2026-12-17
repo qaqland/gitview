@@ -35,7 +35,6 @@ pub struct AppError {
     pub repo: Option<Box<crate::data::RepositoryRecord>>,
     pub rev: Option<String>,
     pub path: Option<String>,
-    pub back_href: String,
     /// Registered, but the first sync has not published yet.
     pub indexing: bool,
 }
@@ -51,7 +50,6 @@ impl AppError {
             repo: repo.map(Box::new),
             rev: None,
             path: None,
-            back_href: String::new(),
             indexing: false,
         }
     }
@@ -81,7 +79,6 @@ impl AppError {
             repo: None,
             rev: None,
             path: None,
-            back_href: String::new(),
             indexing: false,
         }
     }
@@ -106,7 +103,6 @@ impl AppError {
             repo: repo.map(Box::new),
             rev: None,
             path: None,
-            back_href: String::new(),
             indexing: false,
         }
     }
