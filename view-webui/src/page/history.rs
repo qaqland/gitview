@@ -11,6 +11,7 @@ use serde::Deserialize;
 use crate::data::{EntryKind, GitPort, LogPage, RepositoryPort, RepositoryRecord, ResolvedRev};
 use crate::error::{AppError, DomainError};
 use crate::markdown::is_preview_path;
+use crate::url::query as url_query;
 use crate::web::AppState;
 
 use super::{
@@ -200,21 +201,17 @@ fn render_page(
             time: entry.time_label.clone(),
         })
         .collect();
-    let older_href = page.log.next_after.as_ref().map(|after| {
-        format!(
-            "{}?after={after}",
-            path_route(repo, "log", rev, page.path.as_deref().unwrap_or(""))
-        )
-    });
+    let log_href = path_route(repo, "log", rev, page.path.as_deref().unwrap_or(""));
+    let older_href = page
+        .log
+        .next_after
+        .as_ref()
+        .map(|after| url_query(&log_href, &[("after", after)]));
     super::render(&HistoryTemplate {
         layout,
         entries,
         older_href,
-        latest_href: if paginated {
-            path_route(repo, "log", rev, page.path.as_deref().unwrap_or(""))
-        } else {
-            String::new()
-        },
+        latest_href: if paginated { log_href } else { String::new() },
         title: page
             .path
             .as_ref()

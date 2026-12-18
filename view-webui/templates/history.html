@@ -29,6 +29,7 @@
     </table>
   </div>
   {%- endif %}
+  {%- if !latest_href.is_empty() || older_href.is_some() %}
   <nav class="actions pages" aria-label="History pages">
     {%- if !latest_href.is_empty() %}
     <a href="{{ latest_href }}">Latest commits</a>
@@ -37,4 +38,5 @@
     <a href="{{ older_href }}">Older commits</a>
     {%- endif %}
   </nav>
+  {%- endif %}
 {%- endblock %}
