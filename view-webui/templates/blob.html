@@ -1,5 +1,6 @@
 {% extends "page.html" %}
 {%- block content %}
+  <h1 class="sr-only">{{ title }}</h1>
   <p class="meta">
     {%- if lines.is_some() -%}
     {{ loc }} lines · {{ size }}

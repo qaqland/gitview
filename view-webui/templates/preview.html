@@ -1,5 +1,6 @@
 {% extends "page.html" %}
 {%- block content %}
+  <h1 class="sr-only">{{ title }}</h1>
   <p class="meta">Preview · {{ size }}</p>
   <div class="readme">{{ html|trim|safe }}</div>
 {%- endblock %}

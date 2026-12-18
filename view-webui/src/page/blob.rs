@@ -28,6 +28,7 @@ struct BlobTemplate {
     lines: Option<Vec<String>>,
     permalink: String,
     raw_href: String,
+    title: String,
 }
 
 #[derive(Template)]
@@ -36,6 +37,7 @@ struct PreviewTemplate {
     layout: Layout,
     size: String,
     html: String,
+    title: String,
 }
 
 pub async fn handler(
@@ -118,6 +120,7 @@ pub async fn handler(
         lines,
         permalink: path_route(&ctx.repo.name, "blob", &ctx.rev.commit_hash, &path),
         raw_href: path_route(&ctx.repo.name, "raw", &ctx.rev.commit_hash, &path),
+        title: path.clone(),
     })?;
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, immutable, false);
@@ -187,6 +190,7 @@ pub async fn preview_handler(
         layout: Layout::new(format!("{} - {}", ctx.repo.name, path), Some(header)),
         size: human_size(size as u64),
         html: preview_html,
+        title: format!("Preview of {path}"),
     })?;
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, immutable, false);

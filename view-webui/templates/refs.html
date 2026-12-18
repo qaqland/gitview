@@ -1,6 +1,6 @@
 {% extends "page.html" %}
 {%- block content %}
-  <h1>{{ title }}</h1>
+  <h1 class="sr-only">{{ title }}</h1>
   {%- if rows.is_empty() %}
   <p class="muted">No {{ title|lower }}.</p>
   {%- else %}
