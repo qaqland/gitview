@@ -7,9 +7,7 @@
     {%- endif %}
     <p>{{ message }}</p>
     <nav class="actions" aria-label="Recovery">
-      <a href="{{ root_href }}">
-        {%- if refs_href.is_empty() %}Repositories{% else %}Browse version root{% endif -%}
-      </a>
+      <a href="{{ root_href }}">{{ root_label }}</a>
       {%- if !refs_href.is_empty() %}
       <a href="{{ refs_href }}">Branches</a>
       {%- endif %}

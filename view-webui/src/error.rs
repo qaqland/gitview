@@ -35,6 +35,7 @@ pub struct AppError {
     pub repo: Option<Box<crate::data::RepositoryRecord>>,
     pub rev: Option<String>,
     pub path: Option<String>,
+    rev_resolved: bool,
     /// Registered, but the first sync has not published yet.
     pub indexing: bool,
 }
@@ -50,6 +51,7 @@ impl AppError {
             repo: repo.map(Box::new),
             rev: None,
             path: None,
+            rev_resolved: false,
             indexing: false,
         }
     }
@@ -79,6 +81,7 @@ impl AppError {
             repo: None,
             rev: None,
             path: None,
+            rev_resolved: false,
             indexing: false,
         }
     }
@@ -103,14 +106,26 @@ impl AppError {
             repo: repo.map(Box::new),
             rev: None,
             path: None,
+            rev_resolved: false,
             indexing: false,
         }
     }
 
+    /// Record request context without assuming that the revision is valid.
     pub fn with_path(mut self, rev: &str, path: &str) -> Self {
         self.rev = Some(rev.to_string());
         self.path = Some(path.to_string());
         self
+    }
+
+    /// Record request context after successfully resolving the revision.
+    pub fn with_resolved_path(mut self, rev: &str, path: &str) -> Self {
+        self.rev_resolved = true;
+        self.with_path(rev, path)
+    }
+
+    pub fn resolved_rev(&self) -> Option<&str> {
+        self.rev_resolved.then_some(self.rev.as_deref()).flatten()
     }
 
     pub fn with_repo(mut self, repo: crate::data::RepositoryRecord) -> Self {

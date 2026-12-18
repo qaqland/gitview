@@ -92,7 +92,7 @@ pub async fn handler(
     .await
     .map_err(|e| {
         AppError::from_domain(e, Some(repo_ctx.repo.clone()))
-            .with_path(&rev, path.as_deref().unwrap_or(""))
+            .with_resolved_path(&rev, path.as_deref().unwrap_or(""))
     })?;
 
     let mut response = if plain {

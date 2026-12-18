@@ -258,6 +258,7 @@ struct ErrorTemplate {
     message: String,
     location: String,
     root_href: String,
+    root_label: &'static str,
     refs_href: String,
 }
 
@@ -270,6 +271,7 @@ pub fn render_error(error: &AppError) -> String {
         }
     });
     let repo_name = error.repo.as_deref().map(|r| r.name.as_str());
+    let resolved_rev = error.resolved_rev();
     let html = if error.indexing {
         render(&IndexingTemplate {
             layout: Layout::new("Indexing", header),
@@ -299,9 +301,16 @@ pub fn render_error(error: &AppError) -> String {
                     )
                 })
                 .unwrap_or_default(),
-            root_href: repo_name
-                .map(|name| path_route(name, "tree", error.rev.as_deref().unwrap_or(""), ""))
-                .unwrap_or_else(|| "/".to_string()),
+            root_href: match (repo_name, resolved_rev) {
+                (Some(name), Some(rev)) => path_route(name, "tree", rev, ""),
+                (Some(name), None) => format!("{}/-/tree", repo_route(name)),
+                (None, _) => "/".to_string(),
+            },
+            root_label: match (repo_name, resolved_rev) {
+                (Some(_), Some(_)) => "Browse version root",
+                (Some(_), None) => "Browse repository root",
+                (None, _) => "Repositories",
+            },
             refs_href: repo_name
                 .map(|name| format!("{}/-/branches", repo_route(name)))
                 .unwrap_or_default(),

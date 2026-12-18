@@ -63,7 +63,9 @@ pub async fn handler(
             path.clone(),
         )
         .await
-        .map_err(|e| AppError::from_domain(e, Some(ctx.repo.clone())).with_path(&rev, &path))?;
+        .map_err(|e| {
+            AppError::from_domain(e, Some(ctx.repo.clone())).with_resolved_path(&rev, &path)
+        })?;
 
     let content = match lookup {
         BlobLookup::Tree => {
@@ -76,7 +78,7 @@ pub async fn handler(
                 "This path is a submodule, not a file in this repository.",
                 Some(ctx.repo),
             )
-            .with_path(&rev, &path));
+            .with_resolved_path(&rev, &path));
         }
         BlobLookup::Blob(content) => content,
     };
@@ -148,7 +150,9 @@ pub async fn preview_handler(
             path.clone(),
         )
         .await
-        .map_err(|e| AppError::from_domain(e, Some(ctx.repo.clone())).with_path(&rev, &path))?;
+        .map_err(|e| {
+            AppError::from_domain(e, Some(ctx.repo.clone())).with_resolved_path(&rev, &path)
+        })?;
 
     let (size, preview_html) = match lookup {
         PreviewLookup::Tree => {
@@ -161,7 +165,7 @@ pub async fn preview_handler(
                 "This path is a submodule, not a file in this repository.",
                 Some(ctx.repo),
             )
-            .with_path(&rev, &path));
+            .with_resolved_path(&rev, &path));
         }
         PreviewLookup::NotPreviewable => {
             return Ok(
@@ -210,14 +214,15 @@ pub async fn raw_blob(
         .git_port
         .read_raw_blob(ctx.repo.path.clone(), ctx.rev.commit_hash, path.clone())
         .await
-        .map_err(|e| AppError::from_domain(e, Some(ctx.repo.clone())).with_path(&rev, &path))?;
+        .map_err(|e| {
+            AppError::from_domain(e, Some(ctx.repo.clone())).with_resolved_path(&rev, &path)
+        })?;
 
     let (bytes, is_text) = match lookup {
         RawBlobLookup::Blob { bytes, is_text } => (bytes, is_text),
         RawBlobLookup::Tree | RawBlobLookup::Submodule => {
-            return Err(
-                AppError::not_found("path not found", Some(ctx.repo)).with_path(&rev, &path)
-            );
+            return Err(AppError::not_found("path not found", Some(ctx.repo))
+                .with_resolved_path(&rev, &path));
         }
     };
 

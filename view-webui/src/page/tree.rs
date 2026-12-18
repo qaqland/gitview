@@ -91,7 +91,9 @@ pub async fn handler(
         !plain,
     )
     .await
-    .map_err(|e| AppError::from_domain(e, Some(repo_ctx.repo.clone())).with_path(&rev, &path))?;
+    .map_err(|e| {
+        AppError::from_domain(e, Some(repo_ctx.repo.clone())).with_resolved_path(&rev, &path)
+    })?;
 
     let mut response = if plain {
         let mut out = String::new();
