@@ -1,3 +1,5 @@
+use comrak::nodes::{NodeCodeBlock, NodeValue};
+
 use crate::url::{decode, path_route};
 
 pub const PREVIEW_LIMIT: usize = 256 * 1024;
@@ -110,6 +112,7 @@ pub fn render_markdown_document(markdown: &str) -> String {
 
 fn format_markdown(markdown: &str) -> String {
     let mut options = comrak::Options::default();
+    options.extension.front_matter_delimiter = Some("---".to_owned());
     options.extension.strikethrough = true;
     options.extension.table = true;
     options.extension.autolink = true;
@@ -121,11 +124,19 @@ fn format_markdown(markdown: &str) -> String {
     options.render.r#unsafe = true;
     let arena = comrak::Arena::new();
     let root = comrak::parse_document(&arena, markdown, &options);
-    // Render soft line breaks as spaces so wrapped lines join in the HTML output.
     for node in root.descendants() {
         let mut data = node.data.borrow_mut();
-        if matches!(data.value, comrak::nodes::NodeValue::SoftBreak) {
-            data.value = comrak::nodes::NodeValue::Text(" ".into());
+        match &mut data.value {
+            NodeValue::FrontMatter(front_matter) => {
+                // Comrak omits front matter from HTML; show the original metadata instead.
+                let literal = format!("{}\n", front_matter.trim_end_matches(['\r', '\n']));
+                data.value = NodeValue::CodeBlock(Box::new(NodeCodeBlock::fenced("yaml", literal)));
+            }
+            NodeValue::SoftBreak => {
+                // Join wrapped lines in the HTML output.
+                data.value = NodeValue::Text(" ".into());
+            }
+            _ => {}
         }
     }
     let mut plugins = comrak::options::Plugins::default();
