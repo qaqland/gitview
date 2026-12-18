@@ -1,6 +1,7 @@
 {% extends "page.html" %}
 {%- block content %}
   <h1 class="sr-only">Files</h1>
+  {%- if parent_href.is_some() || !rows.is_empty() %}
   <div class="scroll-x">
     <table class="list tree-list">
       <thead>
@@ -37,6 +38,7 @@
       </tbody>
     </table>
   </div>
+  {%- endif %}
   {%- if rows.is_empty() %}
   <p class="muted">This directory is empty.</p>
   {%- endif %}
