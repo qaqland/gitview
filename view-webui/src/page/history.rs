@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use crate::data::{EntryKind, GitPort, LogPage, RepositoryPort, RepositoryRecord, ResolvedRev};
 use crate::error::{AppError, DomainError};
+use crate::markdown::is_preview_path;
 use crate::web::AppState;
 
 use super::{
@@ -118,7 +119,7 @@ pub async fn handler(
             path,
             PathView::Log,
             page.current_kind,
-            false,
+            is_preview_path(path),
         );
         let layout = Layout::new(format!("{} - History", repo_ctx.repo.name), Some(header));
         Html(render_page(&page, query.after.is_some(), layout)?).into_response()

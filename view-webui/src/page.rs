@@ -71,24 +71,64 @@ pub enum HeaderContext {
     Path(PathContext),
 }
 
+/// Header actions; declaration order is the left-to-right display order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Action {
+    History,
+    Tree,
+    Blob,
+    Preview,
+    Raw,
+    Parent,
+    RawDiff,
+    RawPatch,
+    Tags,
+    Branches,
+}
+
+impl Action {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::History => "History",
+            Self::Tree => "Tree",
+            Self::Blob => "Blob",
+            Self::Preview => "Preview",
+            Self::Raw => "Raw",
+            Self::Parent => "Parent",
+            Self::RawDiff => "Raw diff",
+            Self::RawPatch => "Raw patch",
+            Self::Tags => "Tags",
+            Self::Branches => "Branches",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ActionItem {
-    pub label: &'static str,
+    pub action: Action,
     /// `None` renders as `aria-current="page"`.
     pub href: Option<String>,
 }
 
 impl ActionItem {
-    pub fn link(label: &'static str, href: String) -> Self {
+    pub fn link(action: Action, href: String) -> Self {
         Self {
-            label,
+            action,
             href: Some(href),
         }
     }
 
-    pub fn current(label: &'static str) -> Self {
-        Self { label, href: None }
+    pub fn current(action: Action) -> Self {
+        Self { action, href: None }
     }
+
+    pub fn label(&self) -> &'static str {
+        self.action.label()
+    }
+}
+
+pub(crate) fn sort_actions(actions: &mut [ActionItem]) {
+    actions.sort_by_key(|item| item.action);
 }
 
 #[derive(Clone, Default)]
@@ -477,11 +517,12 @@ pub fn format_rev_label(rev: &ResolvedRev) -> String {
     }
 }
 
-pub fn commit_header(repo: &str, commit_hash: &str, actions: Vec<ActionItem>) -> PageHeader {
+pub fn commit_header(repo: &str, commit_hash: &str, mut actions: Vec<ActionItem>) -> PageHeader {
     let mut header = PageHeader::repo_default(repo);
     if let Some(identity) = &mut header.repo {
         identity.badge = Some(format!("commit {}", short_hash(commit_hash)));
     }
+    sort_actions(&mut actions);
     header.actions = actions;
     header
 }
@@ -556,66 +597,52 @@ pub fn path_header(
     };
 
     let repo_base = repo_route(repo);
-    let mut actions = match view {
-        PathView::Tree => {
-            if path.is_empty() {
-                vec![
-                    ActionItem::current("Tree"),
-                    ActionItem::link("History", path_route(repo, "log", rev_input, "")),
-                    ActionItem::link("Tags", format!("{repo_base}/-/tags")),
-                    ActionItem::link("Branches", format!("{repo_base}/-/branches")),
-                ]
-            } else {
-                vec![
-                    ActionItem::current("Tree"),
-                    ActionItem::link("History", path_route(repo, "log", rev_input, path)),
-                ]
-            }
-        }
-        PathView::Blob => {
-            let mut items = vec![
-                ActionItem::current("Blob"),
-                ActionItem::link("History", path_route(repo, "log", rev_input, path)),
-                ActionItem::link("Raw", path_route(repo, "raw", rev_input, path)),
-            ];
-            if previewable {
-                items.push(ActionItem::link(
-                    "Preview",
-                    path_route(repo, "preview", rev_input, path),
-                ));
-            }
-            items
-        }
-        PathView::Preview => vec![
-            ActionItem::link("Blob", path_route(repo, "blob", rev_input, path)),
-            ActionItem::link("History", path_route(repo, "log", rev_input, path)),
-            ActionItem::link("Raw", path_route(repo, "raw", rev_input, path)),
-            ActionItem::current("Preview"),
-        ],
-        PathView::Log => {
-            if path.is_empty() {
-                vec![
-                    ActionItem::link("Tree", path_route(repo, "tree", rev_input, "")),
-                    ActionItem::current("History"),
-                    ActionItem::link("Tags", format!("{repo_base}/-/tags")),
-                    ActionItem::link("Branches", format!("{repo_base}/-/branches")),
-                ]
-            } else {
-                match current_kind {
-                    Some(EntryKind::Blob) => vec![
-                        ActionItem::link("Blob", path_route(repo, "blob", rev_input, path)),
-                        ActionItem::current("History"),
-                        ActionItem::link("Raw", path_route(repo, "raw", rev_input, path)),
-                    ],
-                    Some(EntryKind::Tree) => vec![
-                        ActionItem::link("Tree", path_route(repo, "tree", rev_input, path)),
-                        ActionItem::current("History"),
-                    ],
-                    _ => vec![ActionItem::current("History")],
-                }
-            }
-        }
+    let current = match view {
+        PathView::Tree => Action::Tree,
+        PathView::Blob => Action::Blob,
+        PathView::Preview => Action::Preview,
+        PathView::Log => Action::History,
     };
+    let kind = if path.is_empty() {
+        Some(EntryKind::Tree)
+    } else {
+        current_kind
+    };
+    let mut set = vec![Action::History];
+    match kind {
+        Some(EntryKind::Tree) => {
+            set.push(Action::Tree);
+            if path.is_empty() {
+                set.extend([Action::Tags, Action::Branches]);
+            }
+        }
+        Some(EntryKind::Blob) => {
+            set.push(Action::Blob);
+            if previewable {
+                set.push(Action::Preview);
+            }
+            set.push(Action::Raw);
+        }
+        _ => {}
+    }
+    let mut actions: Vec<ActionItem> = set
+        .into_iter()
+        .map(|action| {
+            if action == current {
+                return ActionItem::current(action);
+            }
+            let href = match action {
+                Action::Tags => format!("{repo_base}/-/tags"),
+                Action::Branches => format!("{repo_base}/-/branches"),
+                Action::Tree => path_route(repo, "tree", rev_input, path),
+                Action::Blob => path_route(repo, "blob", rev_input, path),
+                Action::Preview => path_route(repo, "preview", rev_input, path),
+                Action::Raw => path_route(repo, "raw", rev_input, path),
+                _ => path_route(repo, "log", rev_input, path),
+            };
+            ActionItem::link(action, href)
+        })
+        .collect();
     actions.shrink_to_fit();
 
     PageHeader {

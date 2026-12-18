@@ -6,8 +6,8 @@ use axum::{
 };
 
 use super::{
-    ActionItem, Layout, apply_cache_headers, commit_header, etag_matches, is_full_commit_hash,
-    not_modified_response, require_repo, weak_etag,
+    Action, ActionItem, Layout, apply_cache_headers, commit_header, etag_matches,
+    is_full_commit_hash, not_modified_response, require_repo, weak_etag,
 };
 use crate::data::{
     CommitDiffView, CommitInfo, GitPort, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
@@ -180,22 +180,28 @@ pub async fn load<G: GitPort>(
 fn commit_actions(page: &CommitPage) -> Vec<ActionItem> {
     let diff = &page.diff;
     let repo = &page.repo.name;
-    let mut actions = vec![ActionItem::link(
-        "Browse tree",
-        path_route(repo, "tree", &diff.commit.hash, ""),
-    )];
+    let mut actions = vec![
+        ActionItem::link(
+            Action::History,
+            path_route(repo, "log", &diff.commit.hash, ""),
+        ),
+        ActionItem::link(
+            Action::Tree,
+            path_route(repo, "tree", &diff.commit.hash, ""),
+        ),
+    ];
     if let Some(parent) = diff.commit.parent_hashes.first() {
         actions.push(ActionItem::link(
-            "Parent",
+            Action::Parent,
             path_route(repo, "commit", parent, ""),
         ));
     }
     actions.push(ActionItem::link(
-        "Raw diff",
+        Action::RawDiff,
         path_route(repo, "commit", &format!("{}.diff", diff.commit.hash), ""),
     ));
     actions.push(ActionItem::link(
-        "Raw patch",
+        Action::RawPatch,
         path_route(repo, "commit", &format!("{}.patch", diff.commit.hash), ""),
     ));
     actions

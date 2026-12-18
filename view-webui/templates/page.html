@@ -65,9 +65,9 @@
       <ul class="inline-list">
         {%- for action in layout.header.actions %}
         {%- if let Some(href) = action.href %}
-        <li><a href="{{ href }}">{{ action.label }}</a></li>
+        <li><a href="{{ href }}">{{ action.label() }}</a></li>
         {%- else %}
-        <li><span class="action-current" aria-current="page">{{ action.label }}</span></li>
+        <li><span class="action-current" aria-current="page">{{ action.label() }}</span></li>
         {%- endif %}
         {%- endfor %}
       </ul>

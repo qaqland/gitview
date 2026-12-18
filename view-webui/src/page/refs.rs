@@ -8,7 +8,8 @@ use axum::{
 };
 
 use super::{
-    ActionItem, Layout, PageHeader, plain_text_response, require_repo, tsv_field, wants_plain_text,
+    Action, ActionItem, Layout, PageHeader, plain_text_response, require_repo, sort_actions,
+    tsv_field, wants_plain_text,
 };
 use serde::Deserialize;
 
@@ -128,21 +129,29 @@ async fn respond(
 fn build_header(repo_name: &str, kind: RefKind, default: &str) -> PageHeader {
     let mut header = PageHeader::repo_default(repo_name);
     let repo_base = repo_route(repo_name);
-    let mut actions = vec![ActionItem::link("Tree", format!("{repo_base}/-/tree"))];
+    let mut actions = vec![ActionItem::link(
+        Action::Tree,
+        format!("{repo_base}/-/tree"),
+    )];
     if !default.is_empty() {
         actions.push(ActionItem::link(
-            "History",
+            Action::History,
             path_route(repo_name, "log", default, ""),
         ));
     }
     for other in [RefKind::Tag, RefKind::Branch] {
-        let label = title(other);
+        let action = match other {
+            RefKind::Tag => Action::Tags,
+            RefKind::Branch => Action::Branches,
+        };
         actions.push(if other == kind {
-            ActionItem::current(label)
+            ActionItem::current(action)
         } else {
-            ActionItem::link(label, format!("{repo_base}/-/{}", label.to_lowercase()))
+            let op = title(other).to_lowercase();
+            ActionItem::link(action, format!("{repo_base}/-/{op}"))
         });
     }
+    sort_actions(&mut actions);
     header.actions = actions;
     header
 }
