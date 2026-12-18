@@ -31,12 +31,14 @@
   {%- endif %}
   {%- if !latest_href.is_empty() || older_href.is_some() %}
   <nav class="actions pages" aria-label="History pages">
-    {%- if !latest_href.is_empty() %}
-    <a href="{{ latest_href }}">Latest commits</a>
-    {%- endif %}
-    {%- if let Some(older_href) = older_href %}
-    <a href="{{ older_href }}">Older commits</a>
-    {%- endif %}
+    <ul class="inline-list">
+      {%- if !latest_href.is_empty() %}
+      <li><a href="{{ latest_href }}">Latest commits</a></li>
+      {%- endif %}
+      {%- if let Some(older_href) = older_href %}
+      <li><a href="{{ older_href }}">Older commits</a></li>
+      {%- endif %}
+    </ul>
   </nav>
   {%- endif %}
 {%- endblock %}

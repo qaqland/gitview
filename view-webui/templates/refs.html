@@ -30,12 +30,14 @@
   {%- endif %}
   {%- if !first_href.is_empty() || next_href.is_some() %}
   <nav class="actions pages" aria-label="{{ title }} pages">
-    {%- if !first_href.is_empty() %}
-    <a href="{{ first_href }}">Latest {{ title|lower }}</a>
-    {%- endif %}
-    {%- if let Some(next_href) = next_href %}
-    <a href="{{ next_href }}">Older {{ title|lower }}</a>
-    {%- endif %}
+    <ul class="inline-list">
+      {%- if !first_href.is_empty() %}
+      <li><a href="{{ first_href }}">Latest {{ title|lower }}</a></li>
+      {%- endif %}
+      {%- if let Some(next_href) = next_href %}
+      <li><a href="{{ next_href }}">Older {{ title|lower }}</a></li>
+      {%- endif %}
+    </ul>
   </nav>
   {%- endif %}
 {%- endblock %}

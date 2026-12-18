@@ -7,10 +7,12 @@
     {%- endif %}
     <p>{{ message }}</p>
     <nav class="actions" aria-label="Recovery">
-      <a href="{{ root_href }}">{{ root_label }}</a>
-      {%- if !refs_href.is_empty() %}
-      <a href="{{ refs_href }}">Branches</a>
-      {%- endif %}
+      <ul class="inline-list">
+        <li><a href="{{ root_href }}">{{ root_label }}</a></li>
+        {%- if !refs_href.is_empty() %}
+        <li><a href="{{ refs_href }}">Branches</a></li>
+        {%- endif %}
+      </ul>
     </nav>
   </section>
 {%- endblock %}
