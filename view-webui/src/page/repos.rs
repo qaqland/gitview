@@ -27,7 +27,7 @@ pub struct RepoListRow {
 }
 
 struct RepoRow {
-    href: String,
+    href: Option<String>,
     name: String,
     description: String,
     updated: String,
@@ -156,7 +156,7 @@ fn render_page(
     let rows = rows
         .iter()
         .map(|row| RepoRow {
-            href: crate::url::repo_route(&row.name),
+            href: (!row.indexing).then(|| crate::url::repo_route(&row.name)),
             name: row.name.clone(),
             description: row.description.clone(),
             updated: format_updated(row),
