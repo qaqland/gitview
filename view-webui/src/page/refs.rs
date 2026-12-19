@@ -113,12 +113,7 @@ async fn respond(
     }
 
     let default = super::default_rev(&state, &repo).await.unwrap_or_default();
-    let title = title(kind);
-    let layout = Layout::new(
-        format!("{repo_name} - {title}"),
-        Some(build_header(&repo_name, kind, &default)),
-    );
-    let html = render_page(&repo_name, &page, kind, paginated, &default, layout)?;
+    let html = render_page(&repo_name, &page, kind, paginated, &default)?;
     let mut response = Html(html).into_response();
     response
         .headers_mut()
@@ -162,8 +157,12 @@ fn render_page(
     kind: RefKind,
     paginated: bool,
     default: &str,
-    layout: Layout,
 ) -> Result<String, AppError> {
+    let title = title(kind);
+    let layout = Layout::new(
+        format!("{repo} - {title}"),
+        Some(build_header(repo, kind, default)),
+    );
     let rows = page
         .refs
         .iter()
@@ -179,14 +178,14 @@ fn render_page(
             }
         })
         .collect();
-    let list_href = format!("{}/-/{}", repo_route(repo), title(kind).to_lowercase());
+    let list_href = format!("{}/-/{}", repo_route(repo), title.to_lowercase());
     let next_href = page
         .next_after
         .as_ref()
         .map(|next| url_query(&list_href, &[("after", &next.to_string())]));
     super::render(&RefsTemplate {
         layout,
-        title: title(kind),
+        title,
         rows,
         first_href: if paginated { list_href } else { String::new() },
         next_href,

@@ -7,7 +7,7 @@ use axum::{
 };
 
 use super::{
-    Layout, PathView, apply_cache_headers, etag_matches, is_full_commit_hash,
+    Layout, PathView, RepoContext, apply_cache_headers, etag_matches, is_full_commit_hash,
     not_modified_response, path_header, path_route, repo_context_at_rev_for_repo, require_repo,
     split_tail, weak_etag,
 };
@@ -85,43 +85,7 @@ pub async fn handler(
         BlobLookup::Blob(content) => content,
     };
 
-    let previewable = is_preview_path(&path)
-        && matches!(&content, BlobContent::Text { size, .. } if *size <= PREVIEW_LIMIT);
-
-    let (too_large, loc, size, lines) = match content {
-        BlobContent::Text { size, lines } => {
-            let loc = lines.len();
-            let rendered = render_lines(
-                &path,
-                size,
-                lines,
-                crate::config::current().site.highlight_size_limit(),
-            )
-            .await?;
-            (false, loc, size, Some(rendered))
-        }
-        BlobContent::Binary { size } => (false, 0, size, None),
-        BlobContent::TooLarge { size } => (true, 0, size, None),
-    };
-
-    let header = path_header(
-        &ctx.repo,
-        &ctx.rev,
-        &path,
-        PathView::Blob,
-        Some(EntryKind::Blob),
-        previewable,
-    );
-    let html = super::render(&BlobTemplate {
-        layout: Layout::new(format!("{} - {}", ctx.repo.name, path), Some(header)),
-        too_large,
-        loc,
-        size: human_size(size as u64),
-        lines,
-        permalink: path_route(&ctx.repo.name, "blob", &ctx.rev.commit_hash, &path),
-        raw_href: path_route(&ctx.repo.name, "raw", &ctx.rev.commit_hash, &path),
-        title: path.clone(),
-    })?;
+    let html = render_blob_page(&ctx, &path, content).await?;
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, immutable, false);
     Ok(response)
@@ -178,23 +142,74 @@ pub async fn preview_handler(
         PreviewLookup::Html { size, html } => (size, html),
     };
 
+    let html = render_preview_page(&ctx, &path, size, preview_html)?;
+    let mut response = Html(html).into_response();
+    apply_cache_headers(&mut response, &etag, immutable, false);
+    Ok(response)
+}
+
+async fn render_blob_page(
+    ctx: &RepoContext,
+    path: &str,
+    content: BlobContent,
+) -> Result<String, AppError> {
+    let previewable = is_preview_path(path)
+        && matches!(&content, BlobContent::Text { size, .. } if *size <= PREVIEW_LIMIT);
+    let (too_large, loc, size, lines) = match content {
+        BlobContent::Text { size, lines } => {
+            let loc = lines.len();
+            let rendered = render_lines(
+                path,
+                size,
+                lines,
+                crate::config::current().site.highlight_size_limit(),
+            )
+            .await?;
+            (false, loc, size, Some(rendered))
+        }
+        BlobContent::Binary { size } => (false, 0, size, None),
+        BlobContent::TooLarge { size } => (true, 0, size, None),
+    };
     let header = path_header(
         &ctx.repo,
         &ctx.rev,
-        &path,
+        path,
+        PathView::Blob,
+        Some(EntryKind::Blob),
+        previewable,
+    );
+    super::render(&BlobTemplate {
+        layout: Layout::new(format!("{} - {path}", ctx.repo.name), Some(header)),
+        too_large,
+        loc,
+        size: human_size(size as u64),
+        lines,
+        permalink: path_route(&ctx.repo.name, "blob", &ctx.rev.commit_hash, path),
+        raw_href: path_route(&ctx.repo.name, "raw", &ctx.rev.commit_hash, path),
+        title: path.to_string(),
+    })
+}
+
+fn render_preview_page(
+    ctx: &RepoContext,
+    path: &str,
+    size: usize,
+    html: String,
+) -> Result<String, AppError> {
+    let header = path_header(
+        &ctx.repo,
+        &ctx.rev,
+        path,
         PathView::Preview,
         Some(EntryKind::Blob),
         true,
     );
-    let html = super::render(&PreviewTemplate {
-        layout: Layout::new(format!("{} - {}", ctx.repo.name, path), Some(header)),
+    super::render(&PreviewTemplate {
+        layout: Layout::new(format!("{} - {path}", ctx.repo.name), Some(header)),
         size: human_size(size as u64),
-        html: preview_html,
+        html,
         title: format!("Preview of {path}"),
-    })?;
-    let mut response = Html(html).into_response();
-    apply_cache_headers(&mut response, &etag, immutable, false);
-    Ok(response)
+    })
 }
 
 pub async fn raw_blob(

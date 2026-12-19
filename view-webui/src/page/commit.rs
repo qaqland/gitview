@@ -145,19 +145,7 @@ pub async fn handler(
     let page = load(&state.git_port, &repo, &rev)
         .await
         .map_err(|e| AppError::from_domain(e, Some(repo)))?;
-    let header_view = commit_header(
-        &page.repo.name,
-        &page.diff.commit.hash,
-        commit_actions(&page),
-    );
-    let layout = Layout::new(
-        format!(
-            "{} - {} - {}",
-            page.repo.name, page.diff.commit.short_hash, page.diff.commit.subject
-        ),
-        Some(header_view),
-    );
-    let html = render_page(&page, layout)?;
+    let html = render_page(&page)?;
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, immutable, false);
     Ok(response)
@@ -207,10 +195,15 @@ fn commit_actions(page: &CommitPage) -> Vec<ActionItem> {
     actions
 }
 
-fn render_page(page: &CommitPage, layout: Layout) -> Result<String, AppError> {
+fn render_page(page: &CommitPage) -> Result<String, AppError> {
     let repo = &page.repo.name;
     let diff = &page.diff;
     let c = &diff.commit;
+    let header = commit_header(repo, &c.hash, commit_actions(page));
+    let layout = Layout::new(
+        format!("{repo} - {} - {}", c.short_hash, c.subject),
+        Some(header),
+    );
     let files = diff
         .files
         .iter()

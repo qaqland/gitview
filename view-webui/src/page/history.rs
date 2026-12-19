@@ -113,17 +113,7 @@ pub async fn handler(
         }
         plain_text_response(out, true)
     } else {
-        let path = page.path.as_deref().unwrap_or("");
-        let header = path_header(
-            &repo_ctx.repo,
-            &page.rev,
-            path,
-            PathView::Log,
-            page.current_kind,
-            is_preview_path(path),
-        );
-        let layout = Layout::new(format!("{} - History", repo_ctx.repo.name), Some(header));
-        Html(render_page(&page, query.after.is_some(), layout)?).into_response()
+        Html(render_page(&page, query.after.is_some())?).into_response()
     };
 
     apply_cache_headers(&mut response, &etag, false, true);
@@ -182,13 +172,18 @@ pub async fn load<R: RepositoryPort, G: GitPort>(
     })
 }
 
-fn render_page(
-    page: &HistoryPageView,
-    paginated: bool,
-    layout: Layout,
-) -> Result<String, AppError> {
+fn render_page(page: &HistoryPageView, paginated: bool) -> Result<String, AppError> {
     let repo = &page.repo.name;
     let rev = &page.rev_name;
+    let path = page.path.as_deref().unwrap_or("");
+    let header = path_header(
+        &page.repo,
+        &page.rev,
+        path,
+        PathView::Log,
+        page.current_kind,
+        is_preview_path(path),
+    );
     let entries = page
         .log
         .entries
@@ -201,14 +196,14 @@ fn render_page(
             time: entry.time_label.clone(),
         })
         .collect();
-    let log_href = path_route(repo, "log", rev, page.path.as_deref().unwrap_or(""));
+    let log_href = path_route(repo, "log", rev, path);
     let older_href = page
         .log
         .next_after
         .as_ref()
         .map(|after| url_query(&log_href, &[("after", after)]));
     super::render(&HistoryTemplate {
-        layout,
+        layout: Layout::new(format!("{repo} - History"), Some(header)),
         entries,
         older_href,
         latest_href: if paginated { log_href } else { String::new() },

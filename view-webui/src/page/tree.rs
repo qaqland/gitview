@@ -107,20 +107,7 @@ pub async fn handler(
         }
         plain_text_response(out, true)
     } else {
-        let header = path_header(
-            &page.repo,
-            &page.rev,
-            &page.path,
-            PathView::Tree,
-            Some(EntryKind::Tree),
-            false,
-        );
-        let title = if page.path.is_empty() {
-            format!("{} - Tree", page.repo.name)
-        } else {
-            format!("{} - Tree {}", page.repo.name, page.path)
-        };
-        Html(render_page(&page, Layout::new(title, Some(header)))?).into_response()
+        Html(render_page(&page)?).into_response()
     };
 
     apply_cache_headers(&mut response, &etag, immutable, true);
@@ -153,10 +140,23 @@ pub async fn load<G: GitPort>(
     })
 }
 
-fn render_page(page: &TreePage, layout: Layout) -> Result<String, AppError> {
+fn render_page(page: &TreePage) -> Result<String, AppError> {
     let repo_name = &page.repo.name;
     let rev = &page.rev_name;
     let path = &page.path;
+    let header = path_header(
+        &page.repo,
+        &page.rev,
+        path,
+        PathView::Tree,
+        Some(EntryKind::Tree),
+        false,
+    );
+    let title = if path.is_empty() {
+        format!("{repo_name} - Tree")
+    } else {
+        format!("{repo_name} - Tree {path}")
+    };
     let parent_href =
         (!path.is_empty()).then(|| path_route(repo_name, "tree", rev, &parent_path(path)));
     let rows = page
@@ -191,7 +191,7 @@ fn render_page(page: &TreePage, layout: Layout) -> Result<String, AppError> {
         })
         .collect();
     super::render(&TreeTemplate {
-        layout,
+        layout: Layout::new(title, Some(header)),
         parent_href,
         rows,
         readme: page.readme.as_ref(),
