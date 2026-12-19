@@ -7,12 +7,12 @@ use axum::{
 };
 
 use super::{
-    Layout, PathView, RepoContext, apply_cache_headers, etag_matches, is_full_commit_hash,
-    not_modified_response, path_header, path_route, repo_context_at_rev_for_repo, require_repo,
-    split_tail, weak_etag,
+    Layout, PageFrame, PathView, RepoContext, apply_cache_headers, etag_matches,
+    is_full_commit_hash, not_modified_response, path_route, repo_context_at_rev_for_repo,
+    require_repo, split_tail, weak_etag,
 };
 use crate::data::git::heavy_semaphore;
-use crate::data::{BlobContent, BlobLookup, EntryKind, GitPort, PreviewLookup, RawBlobLookup};
+use crate::data::{BlobContent, BlobLookup, GitPort, PreviewLookup, RawBlobLookup};
 use crate::error::AppError;
 use crate::format::human_size;
 use crate::markdown::{PREVIEW_LIMIT, is_preview_path};
@@ -170,16 +170,13 @@ async fn render_blob_page(
         BlobContent::Binary { size } => (false, 0, size, None),
         BlobContent::TooLarge { size } => (true, 0, size, None),
     };
-    let header = path_header(
-        &ctx.repo,
-        &ctx.rev,
-        path,
-        PathView::Blob,
-        Some(EntryKind::Blob),
-        previewable,
-    );
     super::render(&BlobTemplate {
-        layout: Layout::new(format!("{} - {path}", ctx.repo.name), Some(header)),
+        layout: Layout::new(PageFrame::Path {
+            repo: &ctx.repo,
+            rev: &ctx.rev,
+            path,
+            view: PathView::Blob { previewable },
+        }),
         too_large,
         loc,
         size: human_size(size as u64),
@@ -196,16 +193,13 @@ fn render_preview_page(
     size: usize,
     html: String,
 ) -> Result<String, AppError> {
-    let header = path_header(
-        &ctx.repo,
-        &ctx.rev,
-        path,
-        PathView::Preview,
-        Some(EntryKind::Blob),
-        true,
-    );
     super::render(&PreviewTemplate {
-        layout: Layout::new(format!("{} - {path}", ctx.repo.name), Some(header)),
+        layout: Layout::new(PageFrame::Path {
+            repo: &ctx.repo,
+            rev: &ctx.rev,
+            path,
+            view: PathView::Preview,
+        }),
         size: human_size(size as u64),
         html,
         title: format!("Preview of {path}"),

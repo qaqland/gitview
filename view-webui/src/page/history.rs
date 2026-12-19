@@ -15,7 +15,7 @@ use crate::url::query as url_query;
 use crate::web::AppState;
 
 use super::{
-    Layout, PathView, apply_cache_headers, etag_matches, not_modified_response, path_header,
+    Layout, PageFrame, PathView, apply_cache_headers, etag_matches, not_modified_response,
     path_route, plain_text_response, repo_context_at_rev_for_repo, require_repo, split_tail,
     tsv_field, wants_plain_text, weak_etag,
 };
@@ -176,14 +176,15 @@ fn render_page(page: &HistoryPageView, paginated: bool) -> Result<String, AppErr
     let repo = &page.repo.name;
     let rev = &page.rev_name;
     let path = page.path.as_deref().unwrap_or("");
-    let header = path_header(
-        &page.repo,
-        &page.rev,
+    let layout = Layout::new(PageFrame::Path {
+        repo: &page.repo,
+        rev: &page.rev,
         path,
-        PathView::Log,
-        page.current_kind,
-        is_preview_path(path),
-    );
+        view: PathView::Log {
+            current_kind: page.current_kind,
+            previewable: is_preview_path(path),
+        },
+    });
     let entries = page
         .log
         .entries
@@ -204,7 +205,7 @@ fn render_page(page: &HistoryPageView, paginated: bool) -> Result<String, AppErr
         .map(|after| url_query(&log_href, &[("after", after)]));
     let latest_href = paginated.then_some(log_href);
     super::render(&HistoryTemplate {
-        layout: Layout::new(format!("{repo} - History"), Some(header)),
+        layout,
         entries,
         older_href,
         latest_href,

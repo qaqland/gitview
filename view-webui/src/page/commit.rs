@@ -6,8 +6,8 @@ use axum::{
 };
 
 use super::{
-    Action, ActionItem, Layout, apply_cache_headers, commit_header, etag_matches,
-    is_full_commit_hash, not_modified_response, require_repo, weak_etag,
+    Layout, PageFrame, apply_cache_headers, etag_matches, is_full_commit_hash,
+    not_modified_response, require_repo, weak_etag,
 };
 use crate::data::{
     CommitDiffView, CommitInfo, GitPort, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
@@ -165,45 +165,11 @@ pub async fn load<G: GitPort>(
     })
 }
 
-fn commit_actions(page: &CommitPage) -> Vec<ActionItem> {
-    let diff = &page.diff;
-    let repo = &page.repo.name;
-    let mut actions = vec![
-        ActionItem::link(
-            Action::History,
-            path_route(repo, "log", &diff.commit.hash, ""),
-        ),
-        ActionItem::link(
-            Action::Tree,
-            path_route(repo, "tree", &diff.commit.hash, ""),
-        ),
-    ];
-    if let Some(parent) = diff.commit.parent_hashes.first() {
-        actions.push(ActionItem::link(
-            Action::Parent,
-            path_route(repo, "commit", parent, ""),
-        ));
-    }
-    actions.push(ActionItem::link(
-        Action::RawDiff,
-        path_route(repo, "commit", &format!("{}.diff", diff.commit.hash), ""),
-    ));
-    actions.push(ActionItem::link(
-        Action::RawPatch,
-        path_route(repo, "commit", &format!("{}.patch", diff.commit.hash), ""),
-    ));
-    actions
-}
-
 fn render_page(page: &CommitPage) -> Result<String, AppError> {
     let repo = &page.repo.name;
     let diff = &page.diff;
     let c = &diff.commit;
-    let header = commit_header(repo, &c.hash, commit_actions(page));
-    let layout = Layout::new(
-        format!("{repo} - {} - {}", c.short_hash, c.subject),
-        Some(header),
-    );
+    let layout = Layout::new(PageFrame::Commit { repo, commit: c });
     let files = diff
         .files
         .iter()

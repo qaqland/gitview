@@ -15,7 +15,7 @@ use crate::format::utc_time_without_zone;
 use crate::markdown::{PREVIEW_LIMIT, render_markdown_document};
 use crate::web::AppState;
 
-use super::{Layout, plain_text_response, tsv_field, wants_plain_text};
+use super::{Layout, PageFrame, plain_text_response, tsv_field, wants_plain_text};
 
 #[derive(Clone, Debug)]
 pub struct RepoListRow {
@@ -163,7 +163,7 @@ fn render_page(
         })
         .collect();
     super::render(&RepoListTemplate {
-        layout: Layout::home(title),
+        layout: Layout::new(PageFrame::Home),
         title,
         rows,
         readme,

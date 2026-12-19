@@ -13,8 +13,8 @@ use crate::markdown::is_preview_path;
 use crate::web::AppState;
 
 use super::{
-    Layout, PathView, apply_cache_headers, etag_matches, is_full_commit_hash, join_path,
-    not_modified_response, parent_path, path_header, path_route, plain_text_response,
+    Layout, PageFrame, PathView, apply_cache_headers, etag_matches, is_full_commit_hash, join_path,
+    not_modified_response, parent_path, path_route, plain_text_response,
     repo_context_at_rev_for_repo, require_repo, split_tail, tsv_field, wants_plain_text, weak_etag,
 };
 
@@ -144,19 +144,12 @@ fn render_page(page: &TreePage) -> Result<String, AppError> {
     let repo_name = &page.repo.name;
     let rev = &page.rev_name;
     let path = &page.path;
-    let header = path_header(
-        &page.repo,
-        &page.rev,
+    let layout = Layout::new(PageFrame::Path {
+        repo: &page.repo,
+        rev: &page.rev,
         path,
-        PathView::Tree,
-        Some(EntryKind::Tree),
-        false,
-    );
-    let title = if path.is_empty() {
-        format!("{repo_name} - Tree")
-    } else {
-        format!("{repo_name} - Tree {path}")
-    };
+        view: PathView::Tree,
+    });
     let parent_href =
         (!path.is_empty()).then(|| path_route(repo_name, "tree", rev, &parent_path(path)));
     let rows = page
@@ -196,7 +189,7 @@ fn render_page(page: &TreePage) -> Result<String, AppError> {
         path_route(repo_name, op, rev, &readme.path)
     });
     super::render(&TreeTemplate {
-        layout: Layout::new(title, Some(header)),
+        layout,
         parent_href,
         rows,
         readme: page.readme.as_ref(),

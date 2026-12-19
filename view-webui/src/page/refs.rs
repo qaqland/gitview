@@ -8,15 +8,15 @@ use axum::{
 };
 
 use super::{
-    Action, ActionItem, Layout, PageHeader, plain_text_response, require_repo, sort_actions,
-    tsv_field, wants_plain_text,
+    Layout, PageFrame, plain_text_response, ref_label, ref_route, require_repo, tsv_field,
+    wants_plain_text,
 };
 use serde::Deserialize;
 
 use crate::data::{RefCursor, RefKind, RefPage, RepositoryPort, short_hash};
 use crate::error::AppError;
 use crate::format::utc_time_without_zone;
-use crate::url::{display_rev, path_route, query as url_query, repo_route, url_rev};
+use crate::url::{display_rev, path_route, query as url_query, url_rev};
 use crate::web::AppState;
 
 const PAGE_LIMIT: usize = 50;
@@ -24,13 +24,6 @@ const PAGE_LIMIT: usize = 50;
 #[derive(Deserialize)]
 pub struct RefsQuery {
     after: Option<String>,
-}
-
-fn title(kind: RefKind) -> &'static str {
-    match kind {
-        RefKind::Branch => "Branches",
-        RefKind::Tag => "Tags",
-    }
 }
 
 struct RefRow {
@@ -112,8 +105,8 @@ async fn respond(
         return Ok(plain_text_response(out, true));
     }
 
-    let default = super::default_rev(&state, &repo).await.unwrap_or_default();
-    let html = render_page(&repo_name, &page, kind, paginated, &default)?;
+    let default = super::default_rev(&state, &repo).await.ok();
+    let html = render_page(&repo_name, &page, kind, paginated, default.as_deref())?;
     let mut response = Html(html).into_response();
     response
         .headers_mut()
@@ -121,48 +114,18 @@ async fn respond(
     Ok(response)
 }
 
-fn build_header(repo_name: &str, kind: RefKind, default: &str) -> PageHeader {
-    let mut header = PageHeader::repo_default(repo_name);
-    let repo_base = repo_route(repo_name);
-    let mut actions = vec![ActionItem::link(
-        Action::Tree,
-        format!("{repo_base}/-/tree"),
-    )];
-    if !default.is_empty() {
-        actions.push(ActionItem::link(
-            Action::History,
-            path_route(repo_name, "log", default, ""),
-        ));
-    }
-    for other in [RefKind::Tag, RefKind::Branch] {
-        let action = match other {
-            RefKind::Tag => Action::Tags,
-            RefKind::Branch => Action::Branches,
-        };
-        actions.push(if other == kind {
-            ActionItem::current(action)
-        } else {
-            let op = title(other).to_lowercase();
-            ActionItem::link(action, format!("{repo_base}/-/{op}"))
-        });
-    }
-    sort_actions(&mut actions);
-    header.actions = actions;
-    header
-}
-
 fn render_page(
     repo: &str,
     page: &RefPage,
     kind: RefKind,
     paginated: bool,
-    default: &str,
+    default: Option<&str>,
 ) -> Result<String, AppError> {
-    let title = title(kind);
-    let layout = Layout::new(
-        format!("{repo} - {title}"),
-        Some(build_header(repo, kind, default)),
-    );
+    let layout = Layout::new(PageFrame::Refs {
+        repo,
+        kind,
+        default_rev: default,
+    });
     let rows = page
         .refs
         .iter()
@@ -174,11 +137,11 @@ fn render_page(
                 commit_href: path_route(repo, "commit", &reference.commit_hash, ""),
                 short: short_hash(&reference.commit_hash),
                 time: utc_time_without_zone(reference.time),
-                default: rev == default,
+                default: default == Some(rev.as_str()),
             }
         })
         .collect();
-    let list_href = format!("{}/-/{}", repo_route(repo), title.to_lowercase());
+    let list_href = ref_route(repo, kind);
     let next_href = page
         .next_after
         .as_ref()
@@ -186,7 +149,7 @@ fn render_page(
     let first_href = paginated.then_some(list_href);
     super::render(&RefsTemplate {
         layout,
-        title,
+        title: ref_label(kind),
         rows,
         first_href,
         next_href,

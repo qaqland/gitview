@@ -14,9 +14,13 @@ pub fn repo_route(repo: &str) -> String {
     format!("/{}", segment(repo))
 }
 
+pub fn op_route(repo: &str, op: &str) -> String {
+    format!("{}/-/{op}", repo_route(repo))
+}
+
 pub fn path_route(repo: &str, op: &str, rev: &str, path: &str) -> String {
     let rev = rev.split('/').map(segment).collect::<Vec<_>>().join("/");
-    let base = format!("{}/-/{op}/{rev}", repo_route(repo));
+    let base = format!("{}/{rev}", op_route(repo, op));
     if path.is_empty() {
         base
     } else {
