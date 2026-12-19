@@ -28,10 +28,10 @@
     </table>
   </div>
   {%- endif %}
-  {%- if !first_href.is_empty() || next_href.is_some() %}
+  {%- if first_href.is_some() || next_href.is_some() %}
   <nav class="actions pages" aria-label="{{ title }} pages">
     <ul class="inline-list">
-      {%- if !first_href.is_empty() %}
+      {%- if let Some(first_href) = first_href %}
       <li><a href="{{ first_href }}">Latest {{ title|lower }}</a></li>
       {%- endif %}
       {%- if let Some(next_href) = next_href %}

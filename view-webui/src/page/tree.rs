@@ -29,7 +29,7 @@ pub struct TreePage {
 }
 
 struct TreeRow {
-    href: String,
+    href: Option<String>,
     name: String,
     mode: String,
     size: String,
@@ -43,7 +43,7 @@ struct TreeTemplate<'a> {
     parent_href: Option<String>,
     rows: Vec<TreeRow>,
     readme: Option<&'a ReadmeView>,
-    readme_href: String,
+    readme_href: Option<String>,
 }
 
 pub async fn default_handler(
@@ -172,11 +172,8 @@ fn render_page(page: &TreePage) -> Result<String, AppError> {
                 _ => "tree",
             };
             TreeRow {
-                href: if matches!(entry.kind, EntryKind::Blob | EntryKind::Tree) {
-                    path_route(repo_name, op, rev, &child_path)
-                } else {
-                    String::new()
-                },
+                href: matches!(entry.kind, EntryKind::Blob | EntryKind::Tree)
+                    .then(|| path_route(repo_name, op, rev, &child_path)),
                 name: entry.kind.display_name(&entry.name),
                 mode: entry.mode.clone(),
                 size: entry.kind.display_size(entry.size),
@@ -190,22 +187,19 @@ fn render_page(page: &TreePage) -> Result<String, AppError> {
             }
         })
         .collect();
+    let readme_href = page.readme.as_ref().map(|readme| {
+        let op = if readme.html.is_some() {
+            "preview"
+        } else {
+            "blob"
+        };
+        path_route(repo_name, op, rev, &readme.path)
+    });
     super::render(&TreeTemplate {
         layout: Layout::new(title, Some(header)),
         parent_href,
         rows,
         readme: page.readme.as_ref(),
-        readme_href: page
-            .readme
-            .as_ref()
-            .map(|readme| {
-                let op = if readme.html.is_some() {
-                    "preview"
-                } else {
-                    "blob"
-                };
-                path_route(repo_name, op, rev, &readme.path)
-            })
-            .unwrap_or_default(),
+        readme_href,
     })
 }

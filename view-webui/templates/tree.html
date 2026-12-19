@@ -23,12 +23,14 @@
         <tr>{# -#}
           <td>{{ row.mode }}</td>{# -#}
           <td>
-            {%- if row.href.is_empty() -%}
-            <span>{{ row.name }}</span>
-            {%- else if row.mode != "040000" && row.mode != "100755" -%}
-            <a class="plain-file" href="{{ row.href }}">{{ row.name }}</a>
+            {%- if let Some(href) = row.href -%}
+            {%- if row.mode != "040000" && row.mode != "100755" -%}
+            <a class="plain-file" href="{{ href }}">{{ row.name }}</a>
             {%- else -%}
-            <a href="{{ row.href }}">{{ row.name }}</a>
+            <a href="{{ href }}">{{ row.name }}</a>
+            {%- endif -%}
+            {%- else -%}
+            <span>{{ row.name }}</span>
             {%- endif -%}
             {%- if !row.kind_label.is_empty() %} <span class="kind">{{ row.kind_label }}</span>{% endif -%}
           </td>{# -#}
@@ -42,7 +44,7 @@
   {%- if rows.is_empty() %}
   <p class="muted">This directory is empty.</p>
   {%- endif %}
-  {%- if let Some(readme) = readme %}
+  {%- if let Some(readme) = readme && let Some(readme_href) = readme_href %}
   <section class="directory-readme" aria-labelledby="directory-readme-title">
     <h2 id="directory-readme-title"><a href="{{ readme_href }}">{{ readme.path }}</a></h2>
     {%- if let Some(html) = readme.html %}

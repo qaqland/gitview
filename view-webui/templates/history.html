@@ -3,7 +3,7 @@
   <h1 class="sr-only">{{ title }}</h1>
   {%- if entries.is_empty() %}
   <p class="muted">
-    No matching commits at this version and path{% if !latest_href.is_empty() %} after this cursor{% endif %}.
+    No matching commits at this version and path{% if latest_href.is_some() %} after this cursor{% endif %}.
   </p>
   {%- else %}
   <div class="scroll-x">
@@ -29,10 +29,10 @@
     </table>
   </div>
   {%- endif %}
-  {%- if !latest_href.is_empty() || older_href.is_some() %}
+  {%- if latest_href.is_some() || older_href.is_some() %}
   <nav class="actions pages" aria-label="History pages">
     <ul class="inline-list">
-      {%- if !latest_href.is_empty() %}
+      {%- if let Some(latest_href) = latest_href %}
       <li><a href="{{ latest_href }}">Latest commits</a></li>
       {%- endif %}
       {%- if let Some(older_href) = older_href %}

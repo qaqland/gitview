@@ -28,7 +28,7 @@ struct ChangedFileRow {
     status: String,
     additions: usize,
     deletions: usize,
-    blob_href: String,
+    blob_href: Option<String>,
     view_label: &'static str,
     anchor: String,
     diff: Vec<DiffLine>,
@@ -228,8 +228,7 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
                 deletions: file.deletions,
                 blob_href: view_rev
                     .filter(|_| !file.is_submodule)
-                    .map(|rev| path_route(repo, "blob", rev, view_path))
-                    .unwrap_or_default(),
+                    .map(|rev| path_route(repo, "blob", rev, view_path)),
                 view_label: if file.is_submodule {
                     "Submodule"
                 } else if deleted {

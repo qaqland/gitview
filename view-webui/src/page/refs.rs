@@ -48,7 +48,7 @@ struct RefsTemplate {
     layout: Layout,
     title: &'static str,
     rows: Vec<RefRow>,
-    first_href: String,
+    first_href: Option<String>,
     next_href: Option<String>,
 }
 
@@ -183,11 +183,12 @@ fn render_page(
         .next_after
         .as_ref()
         .map(|next| url_query(&list_href, &[("after", &next.to_string())]));
+    let first_href = paginated.then_some(list_href);
     super::render(&RefsTemplate {
         layout,
         title,
         rows,
-        first_href: if paginated { list_href } else { String::new() },
+        first_href,
         next_href,
     })
 }

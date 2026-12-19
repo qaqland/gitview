@@ -9,7 +9,7 @@
     <nav class="actions" aria-label="Recovery">
       <ul class="inline-list">
         <li><a href="{{ root_href }}">{{ root_label }}</a></li>
-        {%- if !refs_href.is_empty() %}
+        {%- if let Some(refs_href) = refs_href %}
         <li><a href="{{ refs_href }}">Branches</a></li>
         {%- endif %}
       </ul>

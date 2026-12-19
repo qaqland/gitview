@@ -259,7 +259,7 @@ struct ErrorTemplate {
     location: String,
     root_href: String,
     root_label: &'static str,
-    refs_href: String,
+    refs_href: Option<String>,
 }
 
 pub fn render_error(error: &AppError) -> String {
@@ -311,9 +311,7 @@ pub fn render_error(error: &AppError) -> String {
                 (Some(_), None) => "Browse repository root",
                 (None, _) => "Repositories",
             },
-            refs_href: repo_name
-                .map(|name| format!("{}/-/branches", repo_route(name)))
-                .unwrap_or_default(),
+            refs_href: repo_name.map(|name| format!("{}/-/branches", repo_route(name))),
         })
     };
     html.unwrap_or_else(|_| {

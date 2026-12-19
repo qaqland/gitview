@@ -84,8 +84,8 @@
   <section id="{{ file.anchor }}" class="diff-section" aria-label="Diff for {{ file.path }}">
     <div class="file-heading">
       <h2>{{ file.path }}</h2>
-      {%- if !file.blob_href.is_empty() %}
-      <a href="{{ file.blob_href }}">{{ file.view_label }}</a>
+      {%- if let Some(blob_href) = file.blob_href %}
+      <a href="{{ blob_href }}">{{ file.view_label }}</a>
       {%- endif %}
     </div>
     {%- if !file.diff.is_empty() %}

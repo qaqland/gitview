@@ -50,7 +50,7 @@ struct HistoryTemplate {
     layout: Layout,
     entries: Vec<HistoryEntry>,
     older_href: Option<String>,
-    latest_href: String,
+    latest_href: Option<String>,
     title: String,
 }
 
@@ -202,11 +202,12 @@ fn render_page(page: &HistoryPageView, paginated: bool) -> Result<String, AppErr
         .next_after
         .as_ref()
         .map(|after| url_query(&log_href, &[("after", after)]));
+    let latest_href = paginated.then_some(log_href);
     super::render(&HistoryTemplate {
         layout: Layout::new(format!("{repo} - History"), Some(header)),
         entries,
         older_href,
-        latest_href: if paginated { log_href } else { String::new() },
+        latest_href,
         title: page
             .path
             .as_ref()
