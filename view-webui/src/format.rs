@@ -3,12 +3,18 @@ pub fn human_size(size: u64) -> String {
     const MIB: f64 = 1024.0 * 1024.0;
     let size = size as f64;
     if size >= MIB {
-        format!("{:.1} MiB", size / MIB)
+        format_unit(size / MIB, "MiB")
     } else if size >= KIB {
-        format!("{:.1} KiB", size / KIB)
+        format_unit(size / KIB, "KiB")
     } else {
         format!("{} B", size as u64)
     }
+}
+
+fn format_unit(value: f64, unit: &str) -> String {
+    let formatted = format!("{value:.1}");
+    let number = formatted.strip_suffix(".0").unwrap_or(&formatted);
+    format!("{number} {unit}")
 }
 
 pub fn utc_time(unix_seconds: i64) -> String {

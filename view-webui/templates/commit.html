@@ -38,8 +38,17 @@
     <h2 id="changes-title">Changes</h2>
     <p>
       {{ files_changed }}{% if files_truncated %}+{% endif %} files changed ·
-      <span class="diff-add">+{{ insertions }}</span>
-      <span class="diff-del">−{{ deletions }}</span>
+      {%- match line_stats %}
+      {%- when DiffLineStats::Complete(stats) %}
+      <span class="diff-add">+{{ stats.additions }}</span>
+      <span class="diff-del">−{{ stats.deletions }}</span>
+      {%- when DiffLineStats::Partial(stats) %}
+      <span class="diff-add">+{{ stats.additions }}</span>
+      <span class="diff-del">−{{ stats.deletions }}</span>
+      <span class="muted">(partial)</span>
+      {%- when DiffLineStats::Unknown %}
+      <span class="muted">--</span>
+      {%- endmatch %}
     </p>
     {%- if files.is_empty() %}
     <p class="muted">No file changes.</p>
@@ -63,8 +72,13 @@
               </a>
             </td>
             <td>{{ file.status }}</td>
-            <td class="diff-add">+{{ file.additions }}</td>
-            <td class="diff-del">−{{ file.deletions }}</td>
+            {%- if let Some(stats) = file.line_stats %}
+            <td class="diff-add">+{{ stats.additions }}</td>
+            <td class="diff-del">−{{ stats.deletions }}</td>
+            {%- else %}
+            <td class="muted">--</td>
+            <td class="muted">--</td>
+            {%- endif %}
           </tr>
           {%- endfor %}
         </tbody>
@@ -72,10 +86,9 @@
     </div>
     {%- endif %}
   </section>
-  {%- if truncated %}
+  {%- if let Some(reason) = truncation_reason %}
   <p class="notice">
-    This diff is truncated for display (limits: 100 files, 1000 lines,
-    5000 chars/line, 1 MiB/file). Download the complete
+    {{ reason }} Download the complete
     <a href="{{ diff_href }}">.diff</a> or
     <a href="{{ patch_href }}">.patch</a>.
   </p>
@@ -95,23 +108,26 @@
       {%- endfor %}
     </div>
     {%- endif %}
-    {%- if file.is_binary %}
+    {%- match file.notice %}
+    {%- when Some(FileNotice::Binary) %}
     <p class="muted">Binary file diff is not displayed.</p>
-    {%- else if file.too_large %}
+    {%- when Some(FileNotice::TooLarge(limit)) %}
     <p class="muted">
-      File exceeds 1 MiB diff limit. Download
+      File exceeds the {{ limit }} diff limit. Download
       <a href="{{ diff_href }}">.diff</a> or
       <a href="{{ patch_href }}">.patch</a>.
     </p>
-    {%- else if file.truncated %}
+    {%- when Some(FileNotice::Incomplete) %}
     <p class="muted">
       This diff is incomplete. Download
       <a href="{{ diff_href }}">.diff</a> or
       <a href="{{ patch_href }}">.patch</a>.
     </p>
-    {%- else if file.diff.is_empty() %}
+    {%- when None %}
+    {%- if file.diff.is_empty() %}
     <p class="muted">No text diff is available for this file.</p>
     {%- endif %}
+    {%- endmatch %}
   </section>
   {%- endfor %}
 {%- endblock %}

@@ -51,7 +51,7 @@
     <div class="readme">{{ html|trim|safe }}</div>
     {%- else %}
     <p class="muted">
-      Preview unavailable (binary, non-UTF-8, or larger than 256 KiB).
+      Preview unavailable (binary, non-UTF-8, or larger than {{ preview_limit }}).
       <a href="{{ readme_href }}">View file</a>
     </p>
     {%- endif %}

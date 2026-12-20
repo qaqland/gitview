@@ -9,7 +9,8 @@ use axum::{
 
 use crate::data::{EntryKind, GitPort, ReadmeView, RepositoryRecord, ResolvedRev, TreeEntryView};
 use crate::error::{AppError, DomainError};
-use crate::markdown::is_preview_path;
+use crate::format::human_size;
+use crate::markdown::{PREVIEW_LIMIT, is_preview_path};
 use crate::web::AppState;
 
 use super::{
@@ -44,6 +45,7 @@ struct TreeTemplate<'a> {
     rows: Vec<TreeRow>,
     readme: Option<&'a ReadmeView>,
     readme_href: Option<String>,
+    preview_limit: String,
 }
 
 pub async fn default_handler(
@@ -194,5 +196,6 @@ fn render_page(page: &TreePage) -> Result<String, AppError> {
         rows,
         readme: page.readme.as_ref(),
         readme_href,
+        preview_limit: human_size(PREVIEW_LIMIT as u64),
     })
 }

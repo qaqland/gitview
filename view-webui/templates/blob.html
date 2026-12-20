@@ -32,7 +32,7 @@
     {%- endif %}
     {%- else if too_large %}
     <p class="muted">
-      This file is larger than 1 MiB and cannot be displayed as HTML.
+      This file is larger than {{ display_limit }} and cannot be displayed as HTML.
       <a href="{{ raw_href }}">View raw file</a>
     </p>
     {%- else %}

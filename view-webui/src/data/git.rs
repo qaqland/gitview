@@ -7,8 +7,9 @@ use git2::{Delta, DiffFormat, DiffOptions, DiffStatsFormat, ObjectType, Oid, Pat
 use tokio::sync::Semaphore;
 
 use crate::data::{
-    BlobContent, BlobLookup, ChangedFile, CommitDiffView, CommitInfo, EntryKind, GitPort,
-    PreviewLookup, RawBlobLookup, ReadmeView, ResolvedRev, TreeData, TreeEntryView, short_hash,
+    BlobContent, BlobLookup, ChangedFile, CommitDiffView, CommitInfo, DiffLineStats,
+    DiffTruncation, EntryKind, FileDiffNotice, GitPort, LineStats, PreviewLookup, RawBlobLookup,
+    ReadmeView, ResolvedRev, TreeData, TreeEntryView, short_hash,
 };
 use crate::error::DomainError;
 use crate::format::utc_time_without_zone;
@@ -317,12 +318,12 @@ impl GitPort for GitRepository {
                 return Ok(CommitDiffView {
                     commit: commit_info,
                     files_changed: 0,
-                    insertions: 0,
-                    deletions: 0,
+                    line_stats: DiffLineStats::Complete(LineStats {
+                        additions: 0,
+                        deletions: 0,
+                    }),
                     files: Vec::new(),
-                    files_truncated: false,
-                    lines_truncated: false,
-                    truncated: false,
+                    truncation: None,
                 });
             }
 
@@ -339,7 +340,11 @@ impl GitPort for GitRepository {
             let mut remaining = DIFF_MAX_LINES;
             let mut insertions = 0;
             let mut deletions = 0;
+            let mut has_line_stats = false;
+            let mut stats_incomplete = files_truncated;
             let mut lines_truncated = false;
+            let mut has_too_large = false;
+            let mut lines_shortened = false;
 
             for idx in 0..diff.deltas().len() {
                 let Some(delta) = diff.get_delta(idx) else {
@@ -363,39 +368,41 @@ impl GitPort for GitRepository {
                 let status = delta_status(delta.status()).to_string();
 
                 let mut is_binary = delta.flags().is_binary();
-                let mut too_large = false;
-                let mut additions = 0;
-                let mut file_deletions = 0;
+                let mut notice = (!is_submodule && is_binary).then_some(FileDiffNotice::Binary);
+                let mut line_stats = None;
                 let mut patch_lines = Vec::new();
-                let mut file_truncated = false;
 
                 if !is_submodule && !is_binary {
                     let old_size = blob_header_size(&odb, delta.old_file().id());
                     let new_size = blob_header_size(&odb, delta.new_file().id());
                     if old_size > DIFF_MAX_FILE_BYTES || new_size > DIFF_MAX_FILE_BYTES {
-                        too_large = true;
-                        file_truncated = true;
+                        notice = Some(FileDiffNotice::TooLarge(DIFF_MAX_FILE_BYTES));
+                        has_too_large = true;
                     } else if remaining == 0 {
-                        file_truncated = true;
+                        notice = Some(FileDiffNotice::Incomplete);
                         lines_truncated = true;
                     } else if let Some(mut patch) = Patch::from_diff(&diff, idx)? {
                         if patch.delta().flags().is_binary() {
                             is_binary = true;
+                            notice = Some(FileDiffNotice::Binary);
                         } else {
                             let (_, adds, dels) = patch.line_stats()?;
-                            additions = adds;
-                            file_deletions = dels;
+                            line_stats = Some(LineStats {
+                                additions: adds,
+                                deletions: dels,
+                            });
                             let buffer = patch.to_buf()?;
                             let text = String::from_utf8_lossy(&buffer);
                             for line in text.lines() {
                                 if remaining == 0 {
-                                    file_truncated = true;
+                                    notice = Some(FileDiffNotice::Incomplete);
                                     lines_truncated = true;
                                     break;
                                 }
                                 let (line_str, line_cut) = truncate_diff_line(line);
                                 if line_cut {
-                                    file_truncated = true;
+                                    notice = Some(FileDiffNotice::Incomplete);
+                                    lines_shortened = true;
                                 }
                                 patch_lines.push(line_str);
                                 remaining -= 1;
@@ -404,34 +411,53 @@ impl GitPort for GitRepository {
                     }
                 }
 
-                insertions += additions;
-                deletions += file_deletions;
+                if let Some(stats) = line_stats {
+                    has_line_stats = true;
+                    insertions += stats.additions;
+                    deletions += stats.deletions;
+                } else if !is_submodule && !is_binary {
+                    stats_incomplete = true;
+                }
 
                 files.push(ChangedFile {
                     path,
                     old_path,
                     status,
-                    additions,
-                    deletions: file_deletions,
+                    line_stats,
                     is_submodule,
-                    is_binary,
-                    too_large,
                     patch_lines,
-                    truncated: file_truncated,
+                    notice,
                 });
             }
 
-            let truncated =
-                files_truncated || lines_truncated || files.iter().any(|file| file.truncated);
+            let totals = LineStats {
+                additions: insertions,
+                deletions,
+            };
+            let line_stats = if !stats_incomplete {
+                DiffLineStats::Complete(totals)
+            } else if has_line_stats {
+                DiffLineStats::Partial(totals)
+            } else {
+                DiffLineStats::Unknown
+            };
+            let truncation = if files_truncated {
+                Some(DiffTruncation::Files(DIFF_MAX_FILES))
+            } else if lines_truncated {
+                Some(DiffTruncation::Lines(DIFF_MAX_LINES))
+            } else if has_too_large {
+                Some(DiffTruncation::FileSize(DIFF_MAX_FILE_BYTES))
+            } else if lines_shortened {
+                Some(DiffTruncation::LineLength(DIFF_MAX_LINE_CHARS))
+            } else {
+                None
+            };
             Ok(CommitDiffView {
                 commit: commit_info,
                 files_changed: files.len(),
-                insertions,
-                deletions,
+                line_stats,
                 files,
-                files_truncated,
-                lines_truncated,
-                truncated,
+                truncation,
             })
         })
         .await

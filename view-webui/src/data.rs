@@ -196,30 +196,52 @@ pub struct LogPage {
     pub next_after: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineStats {
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffLineStats {
+    Complete(LineStats),
+    Partial(LineStats),
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffTruncation {
+    Files(usize),
+    Lines(usize),
+    FileSize(usize),
+    LineLength(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileDiffNotice {
+    Binary,
+    TooLarge(usize),
+    Incomplete,
+}
+
 #[derive(Clone, Debug)]
 pub struct ChangedFile {
     pub path: String,
     pub old_path: Option<String>,
     pub status: String,
-    pub additions: usize,
-    pub deletions: usize,
+    pub line_stats: Option<LineStats>,
     pub is_submodule: bool,
-    pub is_binary: bool,
-    pub too_large: bool,
     pub patch_lines: Vec<String>,
-    pub truncated: bool,
+    pub notice: Option<FileDiffNotice>,
 }
 
 #[derive(Clone, Debug)]
 pub struct CommitDiffView {
     pub commit: CommitInfo,
     pub files_changed: usize,
-    pub insertions: usize,
-    pub deletions: usize,
+    pub line_stats: DiffLineStats,
     pub files: Vec<ChangedFile>,
-    pub files_truncated: bool,
-    pub lines_truncated: bool,
-    pub truncated: bool,
+    pub truncation: Option<DiffTruncation>,
 }
 
 impl EntryKind {

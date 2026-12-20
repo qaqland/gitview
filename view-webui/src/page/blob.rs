@@ -11,7 +11,7 @@ use super::{
     is_full_commit_hash, not_modified_response, path_route, repo_context_at_rev_for_repo,
     require_repo, split_tail, weak_etag,
 };
-use crate::data::git::heavy_semaphore;
+use crate::data::git::{BLOB_DISPLAY_LIMIT, heavy_semaphore};
 use crate::data::{BlobContent, BlobLookup, GitPort, PreviewLookup, RawBlobLookup};
 use crate::error::AppError;
 use crate::format::human_size;
@@ -25,6 +25,7 @@ struct BlobTemplate {
     too_large: bool,
     loc: usize,
     size: String,
+    display_limit: String,
     lines: Option<Vec<String>>,
     permalink: String,
     raw_href: String,
@@ -180,6 +181,7 @@ async fn render_blob_page(
         too_large,
         loc,
         size: human_size(size as u64),
+        display_limit: human_size(BLOB_DISPLAY_LIMIT as u64),
         lines,
         permalink: path_route(&ctx.repo.name, "blob", &ctx.rev.commit_hash, path),
         raw_href: path_route(&ctx.repo.name, "raw", &ctx.rev.commit_hash, path),

@@ -10,9 +10,11 @@ use super::{
     not_modified_response, require_repo, weak_etag,
 };
 use crate::data::{
-    CommitDiffView, CommitInfo, GitPort, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
+    CommitDiffView, CommitInfo, DiffLineStats, DiffTruncation, FileDiffNotice, GitPort, LineStats,
+    RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
 };
 use crate::error::{AppError, DomainError};
+use crate::format::human_size;
 use crate::url::path_route;
 use crate::web::AppState;
 
@@ -22,19 +24,22 @@ pub struct CommitPage {
     pub diff: CommitDiffView,
 }
 
+enum FileNotice {
+    Binary,
+    TooLarge(String),
+    Incomplete,
+}
+
 struct ChangedFileRow {
     path: String,
     old_path: Option<String>,
     status: String,
-    additions: usize,
-    deletions: usize,
+    line_stats: Option<LineStats>,
     blob_href: Option<String>,
     view_label: &'static str,
     anchor: String,
     diff: Vec<DiffLine>,
-    is_binary: bool,
-    too_large: bool,
-    truncated: bool,
+    notice: Option<FileNotice>,
 }
 
 struct DiffLine {
@@ -55,13 +60,12 @@ struct CommitTemplate {
     parents: Vec<Parent>,
     message: String,
     files_changed: usize,
-    insertions: usize,
-    deletions: usize,
+    line_stats: DiffLineStats,
     files: Vec<ChangedFileRow>,
     diff_href: String,
     patch_href: String,
     files_truncated: bool,
-    truncated: bool,
+    truncation_reason: Option<String>,
 }
 
 pub async fn handler(
@@ -190,8 +194,7 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
                 path: file.path.clone(),
                 old_path: file.old_path.clone(),
                 status: file.status.clone(),
-                additions: file.additions,
-                deletions: file.deletions,
+                line_stats: file.line_stats,
                 blob_href: view_rev
                     .filter(|_| !file.is_submodule)
                     .map(|rev| path_route(repo, "blob", rev, view_path)),
@@ -211,9 +214,13 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
                         text: line.clone(),
                     })
                     .collect(),
-                is_binary: file.is_binary,
-                too_large: file.too_large,
-                truncated: file.truncated,
+                notice: file.notice.map(|notice| match notice {
+                    FileDiffNotice::Binary => FileNotice::Binary,
+                    FileDiffNotice::TooLarge(limit) => {
+                        FileNotice::TooLarge(human_size(limit as u64))
+                    }
+                    FileDiffNotice::Incomplete => FileNotice::Incomplete,
+                }),
             }
         })
         .collect();
@@ -234,14 +241,27 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
             .map(|(_, body)| body.trim().to_string())
             .unwrap_or_default(),
         files_changed: diff.files_changed,
-        insertions: diff.insertions,
-        deletions: diff.deletions,
+        line_stats: diff.line_stats,
         files,
         diff_href: path_route(repo, "commit", &format!("{}.diff", c.hash), ""),
         patch_href: path_route(repo, "commit", &format!("{}.patch", c.hash), ""),
-        files_truncated: diff.files_truncated,
-        truncated: diff.truncated,
+        files_truncated: matches!(diff.truncation, Some(DiffTruncation::Files(_))),
+        truncation_reason: truncation_reason(diff.truncation),
     })
+}
+
+fn truncation_reason(truncation: Option<DiffTruncation>) -> Option<String> {
+    match truncation? {
+        DiffTruncation::Files(max) => Some(format!("Only the first {max} files are shown.")),
+        DiffTruncation::Lines(max) => Some(format!("Only the first {max} diff lines are shown.")),
+        DiffTruncation::FileSize(max) => Some(format!(
+            "Diffs for files over {} are not shown.",
+            human_size(max as u64)
+        )),
+        DiffTruncation::LineLength(max) => {
+            Some(format!("Diff lines over {max} characters are shortened."))
+        }
+    }
 }
 
 pub(super) fn diff_line_class(line: &str) -> &'static str {
