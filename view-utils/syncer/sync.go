@@ -238,13 +238,13 @@ func updateRepo(ctx context.Context, repo repoEntry) (bool, error) {
 	return true, nil
 }
 
-// indexRepo runs view-index for one repository, killing it after indexTimeout.
-// A timeout counts as a failure of that repository only.
-func indexRepo(ctx context.Context, database string, repo repoEntry) (bool, error) {
+// indexRepo runs view-index for one repository. A zero timeout means no limit;
+// a timeout counts as a failure of that repository only.
+func indexRepo(ctx context.Context, database string, repo repoEntry, timeout time.Duration) (bool, error) {
 	cmd := exec.Command(viewIndexBin, indexArgs(database, "--", repo.name)...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	code, err := runChild(ctx, cmd, indexTimeout)
+	code, err := runChild(ctx, cmd, timeout)
 	if err != nil {
 		if errors.Is(err, errStopped) {
 			return false, err
@@ -266,7 +266,7 @@ type fetchedRepo struct {
 
 // syncPass indexes every repository. Fetches may run in parallel, but indexing
 // is a single stage: only one view-index runs at a time.
-func syncPass(ctx context.Context, cfg syncConfig) (int, error) {
+func syncPass(ctx context.Context, cfg syncConfig, timeout time.Duration) (int, error) {
 	repos, err := listRepositories(ctx, cfg.database, nil)
 	if err != nil {
 		if errors.Is(err, errStopped) {
@@ -330,7 +330,7 @@ func syncPass(ctx context.Context, cfg syncConfig) (int, error) {
 
 	failed := 0
 	for item := range fetchedCh {
-		ok, err := indexRepo(passCtx, cfg.database, item.repo)
+		ok, err := indexRepo(passCtx, cfg.database, item.repo, timeout)
 		if err != nil {
 			cancelPass()
 			break
@@ -354,10 +354,21 @@ func syncPass(ctx context.Context, cfg syncConfig) (int, error) {
 	return 0, nil
 }
 
+func passIndexTimeout(first bool) time.Duration {
+	// Initial imports can be arbitrarily large. Later loop passes retain the
+	// timeout so one stuck repository cannot block every future pass.
+	if first {
+		return 0
+	}
+	return indexTimeout
+}
+
 func runLoop(ctx context.Context, cfg syncConfig) (code int, stopped bool) {
+	first := true
 	for ctx.Err() == nil {
 		start := time.Now()
-		status, err := syncPass(ctx, cfg)
+		status, err := syncPass(ctx, cfg, passIndexTimeout(first))
+		first = false
 		if errors.Is(err, errStopped) || ctx.Err() != nil {
 			return 0, true
 		}

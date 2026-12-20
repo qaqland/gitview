@@ -25,8 +25,10 @@ syncer -t /srv/gv/view.db -u -i 1
 ```
 
 The database can also be given via `VIEW_DATABASE`. `view-index` is looked
-up in `PATH`, and each run of it is killed after an hour, which counts as a
-failure of that repository.
+up in `PATH`. One-shot passes and the first `-i` pass have no index timeout,
+so an initial import can finish. Later `-i` passes kill each `view-index` run
+after an hour, which counts as a failure of that repository. Remote updates
+still time out after 15 minutes.
 
 ## Push hooks
 
