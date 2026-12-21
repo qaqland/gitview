@@ -13,7 +13,7 @@ arc-swap = "1"
 askama = "0.16"
 async-trait = "0.1"
 axum = "0.8"
-comrak = { version = "1.4", default-features = false, features = ["syntect"] }
+comrak = { version = "1.4", default-features = false }
 deadpool-sqlite = "0.15"
 getopts = "0.2"
 # Only local object reads; no SSH/HTTPS transports are needed.

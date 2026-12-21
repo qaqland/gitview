@@ -12,7 +12,7 @@ use crate::data::{
 };
 use crate::error::DomainError;
 use crate::format::utc_time_without_zone;
-use crate::markdown::{PREVIEW_LIMIT, is_preview_path, render_preview};
+use crate::markdown::{PREVIEW_LIMIT, can_preview, is_preview_path, render_preview};
 
 pub const BLOB_DISPLAY_LIMIT: usize = 1024 * 1024;
 pub const DIFF_MAX_FILES: usize = 100;
@@ -48,8 +48,9 @@ impl GitPort for GitRepository {
         path: String,
         include_readme: bool,
     ) -> Result<TreeData, DomainError> {
-        run("git.read_tree", repo_path, move |repo| {
-            let commit = find_commit(repo, &rev.commit_hash)?;
+        let commit_hash = rev.commit_hash;
+        let (entries, readme_source) = run("git.read_tree", repo_path, move |repo| {
+            let commit = find_commit(repo, &commit_hash)?;
             let tree = tree_at_path(repo, &commit, &path)?;
             let odb = repo.odb()?;
             let mut entries = Vec::new();
@@ -105,30 +106,50 @@ impl GitPort for GitRepository {
                 ak.cmp(&bk).then_with(|| a.name.cmp(&b.name))
             });
 
-            let readme = if let Some((_, name, oid)) = readme_candidate {
+            let readme_source = if let Some((_, name, oid)) = readme_candidate {
                 let readme_path = if path.is_empty() {
                     name
                 } else {
                     format!("{path}/{name}")
                 };
                 let (size, _) = odb.read_header(oid)?;
-                let html = if size <= PREVIEW_LIMIT {
+                let bytes = if size <= PREVIEW_LIMIT {
                     let blob = repo.find_blob(oid)?;
-                    render_preview(blob.content(), &repo_name, &rev.input, &readme_path)
+                    let content = blob.content();
+                    can_preview(content, &readme_path).then(|| content.to_vec())
                 } else {
                     None
                 };
-                Some(ReadmeView {
-                    path: readme_path,
-                    html,
-                })
+                Some((readme_path, bytes))
             } else {
                 None
             };
 
-            Ok(TreeData { entries, readme })
+            Ok((entries, readme_source))
         })
-        .await
+        .await?;
+
+        let readme = match readme_source {
+            Some((readme_path, Some(bytes))) => {
+                let path_for_render = readme_path.clone();
+                let rev_input = rev.input;
+                let html = crate::runtime::spawn_cpu("render.markdown", move || {
+                    render_preview(&bytes, &repo_name, &rev_input, &path_for_render)
+                })
+                .await?;
+                Some(ReadmeView {
+                    path: readme_path,
+                    html,
+                })
+            }
+            Some((readme_path, None)) => Some(ReadmeView {
+                path: readme_path,
+                html: None,
+            }),
+            None => None,
+        };
+
+        Ok(TreeData { entries, readme })
     }
 
     async fn path_kind(
@@ -204,39 +225,65 @@ impl GitPort for GitRepository {
         repo_name: String,
         path: String,
     ) -> Result<PreviewLookup, DomainError> {
-        run("git.read_preview", repo_path, move |repo| {
-            let commit = find_commit(repo, &rev.commit_hash)?;
+        enum PreviewSource {
+            Tree,
+            Submodule,
+            NotPreviewable,
+            Bytes(Vec<u8>),
+        }
+
+        let commit_hash = rev.commit_hash;
+        let path_for_git = path.clone();
+        let source = run("git.read_preview", repo_path, move |repo| {
+            let commit = find_commit(repo, &commit_hash)?;
             let tree = commit.tree()?;
-            if path.is_empty() {
-                return Ok(PreviewLookup::Tree);
+            if path_for_git.is_empty() {
+                return Ok(PreviewSource::Tree);
             }
             let entry = tree
-                .get_path(Path::new(&path))
+                .get_path(Path::new(&path_for_git))
                 .map_err(|_| DomainError::PathNotFound)?;
             match entry.kind() {
-                Some(ObjectType::Tree) => Ok(PreviewLookup::Tree),
-                Some(ObjectType::Commit) => Ok(PreviewLookup::Submodule),
+                Some(ObjectType::Tree) => Ok(PreviewSource::Tree),
+                Some(ObjectType::Commit) => Ok(PreviewSource::Submodule),
                 Some(ObjectType::Blob) => {
-                    if !is_preview_path(&path) {
-                        return Ok(PreviewLookup::NotPreviewable);
+                    if !is_preview_path(&path_for_git) {
+                        return Ok(PreviewSource::NotPreviewable);
                     }
                     let (size, _) = repo.odb()?.read_header(entry.id())?;
                     if size > PREVIEW_LIMIT {
-                        return Ok(PreviewLookup::NotPreviewable);
+                        return Ok(PreviewSource::NotPreviewable);
                     }
                     let blob = repo.find_blob(entry.id())?;
-                    match render_preview(blob.content(), &repo_name, &rev.input, &path) {
-                        Some(html) => Ok(PreviewLookup::Html {
-                            size: blob.content().len(),
-                            html,
-                        }),
-                        None => Ok(PreviewLookup::NotPreviewable),
+                    let content = blob.content();
+                    if can_preview(content, &path_for_git) {
+                        Ok(PreviewSource::Bytes(content.to_vec()))
+                    } else {
+                        Ok(PreviewSource::NotPreviewable)
                     }
                 }
                 _ => Err(DomainError::PathNotFound),
             }
         })
-        .await
+        .await?;
+
+        match source {
+            PreviewSource::Tree => Ok(PreviewLookup::Tree),
+            PreviewSource::Submodule => Ok(PreviewLookup::Submodule),
+            PreviewSource::NotPreviewable => Ok(PreviewLookup::NotPreviewable),
+            PreviewSource::Bytes(bytes) => {
+                let size = bytes.len();
+                let rev_input = rev.input;
+                let html = crate::runtime::spawn_cpu("render.markdown", move || {
+                    render_preview(&bytes, &repo_name, &rev_input, &path)
+                })
+                .await?;
+                match html {
+                    Some(html) => Ok(PreviewLookup::Html { size, html }),
+                    None => Ok(PreviewLookup::NotPreviewable),
+                }
+            }
+        }
     }
 
     async fn read_raw_blob(
