@@ -105,12 +105,12 @@ pub async fn load<R: RepositoryPort>(
     let fs_descriptions = if need_fs.is_empty() {
         Vec::new()
     } else {
-        tokio::task::spawn_blocking(crate::debug_timing::bind_context(move || {
+        crate::runtime::spawn_blocking_io("fs.read_description", move || {
             need_fs
                 .into_iter()
-                .map(|(idx, path)| (idx, read_description(&path)))
+                .map(|(idx, path)| (idx, read_description_raw(&path)))
                 .collect::<Vec<_>>()
-        }))
+        })
         .await?
     };
 
@@ -173,6 +173,10 @@ fn render_page(
 /// The repo's own description; `None` when empty or Git's placeholder.
 pub(super) fn read_description(repo_path: &str) -> Option<String> {
     let _timer = crate::debug_timing::start("fs.read_description");
+    read_description_raw(repo_path)
+}
+
+fn read_description_raw(repo_path: &str) -> Option<String> {
     let repo = git2::Repository::open(repo_path).ok()?;
     let content = std::fs::read_to_string(repo.path().join("description")).ok()?;
     let content = content.trim();

@@ -11,7 +11,7 @@ use super::{
     is_full_commit_hash, not_modified_response, path_route, repo_context_at_rev_for_repo,
     require_repo, split_tail, weak_etag,
 };
-use crate::data::git::{BLOB_DISPLAY_LIMIT, heavy_semaphore};
+use crate::data::git::BLOB_DISPLAY_LIMIT;
 use crate::data::{BlobContent, BlobLookup, GitPort, PreviewLookup, RawBlobLookup};
 use crate::error::AppError;
 use crate::format::human_size;
@@ -284,28 +284,23 @@ fn raw_content_type(bytes: &[u8], text: bool) -> &'static str {
 }
 
 /// Highlighted or HTML-escaped lines, ready for the template's `|safe`.
-/// Highlighting is CPU-bound, so it runs on the blocking pool under the heavy semaphore.
+/// Highlighting is CPU-bound, so it runs via `runtime::spawn_cpu`.
 async fn render_lines(
     path: &str,
     size: usize,
     lines: Vec<String>,
     highlight_size_limit: i64,
 ) -> Result<Vec<String>, AppError> {
-    let _timer = crate::debug_timing::start("render.source");
     if !crate::highlight::within_size_limit(size, highlight_size_limit) {
+        let _timer = crate::debug_timing::start("render.source");
         return Ok(escape_lines(&lines));
     }
-    let _permit = heavy_semaphore()
-        .acquire()
-        .await
-        .map_err(AppError::internal)?;
     let path = path.to_string();
-    let highlighted = tokio::task::spawn_blocking(crate::debug_timing::bind_context(move || {
+    crate::runtime::spawn_cpu("render.source", move || {
         crate::highlight::highlight_lines(&path, &lines).unwrap_or_else(|| escape_lines(&lines))
-    }))
+    })
     .await
-    .map_err(AppError::internal)?;
-    Ok(highlighted)
+    .map_err(AppError::internal)
 }
 
 fn escape_lines(lines: &[String]) -> Vec<String> {

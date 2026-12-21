@@ -45,6 +45,13 @@ pub fn comrak_adapter() -> &'static comrak::plugins::syntect::SyntectAdapter {
     })
 }
 
+/// Initializes syntax/theme tables ahead of the first request.
+pub fn warmup() {
+    let _ = theme_css();
+    let _ = syntax_set();
+    let _ = comrak_adapter();
+}
+
 /// Whether a blob of `size` bytes should be highlighted under the configured
 /// `limit`: 0 disables highlighting, negative values always highlight.
 pub fn within_size_limit(size: usize, limit: i64) -> bool {

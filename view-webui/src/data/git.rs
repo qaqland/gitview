@@ -1,10 +1,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::{Once, OnceLock};
+use std::sync::Once;
 
 use async_trait::async_trait;
 use git2::{Delta, DiffFormat, DiffOptions, DiffStatsFormat, ObjectType, Oid, Patch, Repository};
-use tokio::sync::Semaphore;
 
 use crate::data::{
     BlobContent, BlobLookup, ChangedFile, CommitDiffView, CommitInfo, DiffLineStats,
@@ -20,19 +19,6 @@ pub const DIFF_MAX_FILES: usize = 100;
 pub const DIFF_MAX_LINES: usize = 1000;
 pub const DIFF_MAX_LINE_CHARS: usize = 5000;
 pub const DIFF_MAX_FILE_BYTES: usize = 1024 * 1024;
-
-/// Bounds heavy CPU / IO work (`commit_diff`, syntax highlighting) so concurrent
-/// crawlers cannot saturate Tokio's blocking pool and starve fast `log`/`tree` requests.
-pub fn heavy_semaphore() -> &'static Semaphore {
-    static SEM: OnceLock<Semaphore> = OnceLock::new();
-    SEM.get_or_init(|| {
-        let permits = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(2)
-            .min(4);
-        Semaphore::new(permits)
-    })
-}
 
 fn init_git2_opts() {
     static INIT: Once = Once::new();
@@ -288,11 +274,7 @@ impl GitPort for GitRepository {
         repo_path: String,
         hash: String,
     ) -> Result<CommitDiffView, DomainError> {
-        let _permit = heavy_semaphore()
-            .acquire()
-            .await
-            .map_err(|_| DomainError::Internal("heavy task semaphore closed".to_string()))?;
-        run("git.commit_diff", repo_path, move |repo| {
+        run_cpu("git.commit_diff", repo_path, move |repo| {
             let commit = find_commit(repo, &hash)?;
             let commit_info = read_commit_info(&commit)?;
             let tree = commit.tree()?;
@@ -468,11 +450,7 @@ impl GitPort for GitRepository {
         repo_path: String,
         hash: String,
     ) -> Result<String, DomainError> {
-        let _permit = heavy_semaphore()
-            .acquire()
-            .await
-            .map_err(|_| DomainError::Internal("heavy task semaphore closed".to_string()))?;
-        run("git.commit_diff_raw", repo_path, move |repo| {
+        run_cpu("git.commit_diff_raw", repo_path, move |repo| {
             let commit = find_commit(repo, &hash)?;
             let Some(mut diff) = full_diff_for_commit(repo, &commit)? else {
                 return Ok(String::new());
@@ -490,11 +468,7 @@ impl GitPort for GitRepository {
         repo_path: String,
         hash: String,
     ) -> Result<String, DomainError> {
-        let _permit = heavy_semaphore()
-            .acquire()
-            .await
-            .map_err(|_| DomainError::Internal("heavy task semaphore closed".to_string()))?;
-        run("git.commit_format_patch", repo_path, move |repo| {
+        run_cpu("git.commit_format_patch", repo_path, move |repo| {
             let commit = find_commit(repo, &hash)?;
             let author = commit.author();
             let author_name = author.name().unwrap_or("unknown");
@@ -562,12 +536,24 @@ where
     T: Send + 'static,
     F: FnOnce(&Repository) -> Result<T, DomainError> + Send + 'static,
 {
-    let _timer = crate::debug_timing::start(operation);
     init_git2_opts();
-    tokio::task::spawn_blocking(crate::debug_timing::bind_context(move || {
+    crate::runtime::spawn_blocking_io(operation, move || {
         let repo = Repository::open(&repo_path).or_else(|_| Repository::open_bare(&repo_path))?;
         f(&repo)
-    }))
+    })
+    .await?
+}
+
+async fn run_cpu<T, F>(operation: &'static str, repo_path: String, f: F) -> Result<T, DomainError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Repository) -> Result<T, DomainError> + Send + 'static,
+{
+    init_git2_opts();
+    crate::runtime::spawn_cpu(operation, move || {
+        let repo = Repository::open(&repo_path).or_else(|_| Repository::open_bare(&repo_path))?;
+        f(&repo)
+    })
     .await?
 }
 

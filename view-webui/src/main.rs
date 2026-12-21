@@ -74,6 +74,9 @@ async fn main() -> Result<()> {
     let bind: SocketAddr = config.bind.parse()?;
     let state = AppState::new(repo_port, git_port, config);
     state.warn_config_problems().await;
+    // Initialize syntax/theme OnceLocks before accepting requests so the first
+    // request never pays cold-start latency or blocks an async worker.
+    app::highlight::warmup();
     #[cfg(unix)]
     reload_on_hangup(state.clone(), cli)?;
 
