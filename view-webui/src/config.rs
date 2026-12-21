@@ -91,7 +91,6 @@ struct SiteTable {
     description: String,
     readme: Option<PathBuf>,
     links: Vec<Link>,
-    css: Option<PathBuf>,
     csp: bool,
     highlight_size_limit: Option<KibiBytes>,
 }
@@ -214,9 +213,6 @@ impl SiteConfig {
                 .into_string()
                 .map_err(|path| anyhow::anyhow!("database path is not UTF-8: {path:?}"))?;
         }
-        if let Some(css) = &mut config.site.css {
-            *css = base.join(&*css);
-        }
         if let Some(readme) = &mut config.site.readme {
             *readme = base.join(&*readme);
         }
@@ -238,11 +234,6 @@ impl SiteConfig {
 
     pub(crate) fn links(&self) -> &[Link] {
         &self.site.links
-    }
-
-    /// Replaces the built-in stylesheet; re-read per request.
-    pub fn css(&self) -> Option<&Path> {
-        self.site.css.as_deref()
     }
 
     fn csp(&self, repo: Option<&str>) -> bool {
@@ -362,7 +353,7 @@ mod tests {
     fn empty_file_means_builtin_defaults() {
         let site = parse("");
         assert_eq!(site.title(), "projects");
-        assert_eq!(site.css(), None);
+        assert_eq!(site.readme(), None);
         assert_eq!(site.highlight_size_limit(), 64 * 1024);
         assert_eq!(site.description("x", || None), "");
         assert_eq!(site.default_ref("x"), None);
@@ -406,12 +397,12 @@ mod tests {
 
     #[test]
     fn relative_paths_start_at_the_file() {
-        let config = parse("[server]\ndatabase = \"view.db\"\n[site]\ncss = \"site.css\"");
+        let config = parse("[server]\ndatabase = \"view.db\"\n[site]\nreadme = \"README.md\"");
         assert_eq!(
             config.server.database.as_deref(),
             Some("/etc/gitview/view.db")
         );
-        assert_eq!(config.css(), Some(Path::new("/etc/gitview/site.css")));
+        assert_eq!(config.readme(), Some(Path::new("/etc/gitview/README.md")));
     }
 
     #[test]
@@ -429,7 +420,7 @@ mod tests {
             "[repos.\"x\"]\ndefault-ref = \"\"",
             "[repos.\"x\"]\ndefault-ref = \"refs/tags/\"",
             "[site]\nhighlight-size-limit = 9223372036854775807",
-            "[server]\ncss = \"site.css\"",
+            "[server]\nreadme = \"README.md\"",
             "[repos.\"x\"]\n[repos.\"x\"]",
             "[[site.links]]\nurl = \"javascript:alert(1)\"\nlabel = \"x\"",
             "[[site.links]]\nlabel = \"\"\nurl = \"/\"",

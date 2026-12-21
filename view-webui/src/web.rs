@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
 use axum::{
@@ -141,23 +141,22 @@ async fn llms_txt() -> impl IntoResponse {
     )
 }
 
+fn stylesheet() -> &'static str {
+    static CSS: OnceLock<String> = OnceLock::new();
+    CSS.get_or_init(|| {
+        let mut css = String::from(include_str!("../static/view.css"));
+        css.push_str(crate::highlight::theme_css());
+        css
+    })
+}
+
 async fn css() -> impl IntoResponse {
-    let css = match config::current().site.css() {
-        Some(path) => std::fs::read_to_string(path)
-            .map(std::borrow::Cow::Owned)
-            .unwrap_or(std::borrow::Cow::Borrowed(include_str!(
-                "../static/view.css"
-            ))),
-        None => std::borrow::Cow::Borrowed(include_str!("../static/view.css")),
-    };
-    let mut css = css.into_owned();
-    css.push_str(crate::highlight::theme_css());
     (
         [
             (header::CONTENT_TYPE, "text/css; charset=utf-8"),
             (header::CACHE_CONTROL, "public, max-age=3600"),
         ],
-        css,
+        stylesheet(),
     )
 }
 
