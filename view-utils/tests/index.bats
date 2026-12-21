@@ -57,3 +57,35 @@ load helper.bash
 	assert_clean "$db"
 	GIT_DIR=$repo/.git python3 -B "$test_root/git-index.py" "$db" 1 edges
 }
+
+@test "index: explicit SHA-1 and SHA-256 fixtures agree with Git" {
+	local repo fmt len expected
+	for repo in paths-sha1 paths-sha256 refs-sha1 refs-sha256; do
+		echo "repo: $repo"
+		use_fixture "$repo"
+		fmt=${repo##*-}
+		len=40
+		if [[ $fmt == sha256 ]]; then len=64; fi
+		assert_equal "$(git rev-parse --show-object-format)" "$fmt"
+		run python3 -B "$test_root/git-index.py" "$VIEW_DATABASE" "$repo_id" "$repo"
+		assert_success
+		expected=$(git for-each-ref --sort=refname --format='%(refname) %(objectname) %(*objectname)' refs/heads refs/tags |
+			awk '{print $1, ($3 ? $3 : $2)}')
+		run sql "
+			SELECT r.full_name || ' ' || c.commit_hash
+			  FROM refs AS r
+			  LEFT JOIN commits AS c
+			 USING (repository_id, commit_id)
+			 WHERE r.repository_id = $repo_id
+			 ORDER BY r.full_name;"
+		assert_success
+		assert_output "$expected"
+		run sql "
+			SELECT COUNT(*)
+			  FROM commits
+			 WHERE repository_id = $repo_id
+			   AND length(commit_hash) != $len;"
+		assert_success
+		assert_output 0
+	done
+}

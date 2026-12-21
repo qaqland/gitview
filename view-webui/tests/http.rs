@@ -191,3 +191,93 @@ async fn file_history_remains_available_after_deletion() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn explicit_sha1_and_sha256_repos_render_and_cache_consistently() {
+    const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+    let app = app();
+
+    for (paths_repo, refs_repo, hash_len) in [
+        ("paths-sha1", "refs-sha1", 40usize),
+        ("paths-sha256", "refs-sha256", 64usize),
+    ] {
+        let log = plain(&app, &format!("/{paths_repo}/-/log/main")).await;
+        let tip = log
+            .lines()
+            .next()
+            .and_then(|line| line.split('\t').next())
+            .expect("tip commit hash");
+        assert_eq!(tip.len(), hash_len, "{paths_repo}");
+
+        for uri in [
+            format!("/{paths_repo}/-/tree/main"),
+            format!("/{paths_repo}/-/tree/main/docs"),
+            format!("/{paths_repo}/-/blob/main/docs/%E4%B8%AD%E6%96%87.md"),
+            format!("/{paths_repo}/-/preview/main/docs/%E4%B8%AD%E6%96%87.md"),
+            format!("/{paths_repo}/-/log/main"),
+            format!("/{paths_repo}/-/log/main/note.txt"),
+            format!("/{paths_repo}/-/commit/main"),
+            format!("/{paths_repo}/-/branches"),
+            format!("/{refs_repo}/-/tags"),
+            format!("/{refs_repo}/-/tree/tag/tag-00001"),
+            format!("/{refs_repo}/-/tree/tag/annotated-00001"),
+            format!("/{refs_repo}/-/blob/tag/annotated-00001/my.txt"),
+            format!("/{refs_repo}/-/log/tag/annotated-00001"),
+        ] {
+            html(&app, &uri, StatusCode::OK).await;
+        }
+
+        let (status, _, body) = get(
+            &app,
+            &format!("/{paths_repo}/-/raw/main/docs/with%20space.txt"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{paths_repo} raw");
+        assert_eq!(&body[..], b"text\n");
+
+        let (status, headers, body) =
+            get(&app, &format!("/{paths_repo}/-/commit/{tip}.diff")).await;
+        assert_eq!(status, StatusCode::OK, "{paths_repo} diff");
+        assert_eq!(headers[header::CACHE_CONTROL], IMMUTABLE);
+        assert!(std::str::from_utf8(&body).unwrap().contains("+second"));
+
+        let (status, headers, body) =
+            get(&app, &format!("/{paths_repo}/-/commit/{tip}.patch")).await;
+        assert_eq!(status, StatusCode::OK, "{paths_repo} patch");
+        assert_eq!(headers[header::CACHE_CONTROL], IMMUTABLE);
+        let patch = std::str::from_utf8(&body).unwrap();
+        assert!(patch.starts_with(&format!("From {tip} ")));
+        assert!(patch.contains("+second"));
+
+        // Full commit hash (both cases) is immutable; refs and prefixes are not.
+        let tip_upper = tip.to_ascii_uppercase();
+        let mut cache_cases: Vec<(&str, bool)> = vec![
+            (tip, true),
+            (&tip_upper, true),
+            ("main", false),
+            (&tip[..8], false),
+        ];
+        if hash_len == 64 {
+            // 40-char prefix of a SHA-256 hash must resolve without immutable caching.
+            cache_cases.push((&tip[..40], false));
+        }
+        for (rev, expect_immutable) in cache_cases {
+            for uri in [
+                format!("/{paths_repo}/-/tree/{rev}"),
+                format!("/{paths_repo}/-/blob/{rev}/note.txt"),
+                format!("/{paths_repo}/-/raw/{rev}/note.txt"),
+                format!("/{paths_repo}/-/commit/{rev}"),
+            ] {
+                let (status, headers, _) = get(&app, &uri).await;
+                assert_eq!(status, StatusCode::OK, "{uri}");
+                assert_eq!(
+                    headers
+                        .get(header::CACHE_CONTROL)
+                        .map(|v| v.to_str().unwrap()),
+                    expect_immutable.then_some(IMMUTABLE),
+                    "{uri}"
+                );
+            }
+        }
+    }
+}

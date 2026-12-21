@@ -72,6 +72,7 @@ func (a applet) run(name string, args []string) int {
 		fs.PrintDefaults()
 	}
 	out := fs.String("out", "", "new repository directory (must not exist)")
+	objectFormat := shaFlag(fs)
 	gen := a.setup(fs)
 	fs.Parse(args)
 	if fs.NArg() != 0 {
@@ -83,13 +84,29 @@ func (a applet) run(name string, args []string) int {
 		return 2
 	}
 
-	st, err := createRepo(*out, gen)
+	st, err := createRepo(*out, *objectFormat, gen)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	fmt.Printf("created %q: commits=%d refs=%d\n", st.path, st.commits, st.refs)
 	return 0
+}
+
+func shaFlag(fs *flag.FlagSet) *string {
+	var format string
+	fs.Func("sha", "object hash algorithm: 1 or 256 (default: Git's default)", func(raw string) error {
+		switch raw {
+		case "1":
+			format = "sha1"
+		case "256":
+			format = "sha256"
+		default:
+			return errors.New("must be 1 or 256")
+		}
+		return nil
+	})
+	return &format
 }
 
 func countFlag(fs *flag.FlagSet, name, desc string) *int {
@@ -194,7 +211,7 @@ type stats struct {
 }
 
 // Leave the new directory in place if generation fails.
-func createRepo(out string, gen generator) (stats, error) {
+func createRepo(out, objectFormat string, gen generator) (stats, error) {
 	out, err := filepath.Abs(out)
 	if err != nil {
 		return stats{}, err
@@ -202,7 +219,11 @@ func createRepo(out string, gen generator) (stats, error) {
 	if err := os.Mkdir(out, 0755); err != nil {
 		return stats{}, err
 	}
-	if err := gitIn(out, "init", "-q", "--template=", "-b", mainBranch).Run(); err != nil {
+	initArgs := []string{"init", "-q", "--template=", "-b", mainBranch}
+	if objectFormat != "" {
+		initArgs = append(initArgs, "--object-format="+objectFormat)
+	}
+	if err := gitIn(out, initArgs...).Run(); err != nil {
 		return stats{}, fmt.Errorf("git init: %w", err)
 	}
 	s, err := importHistory(out, gen)

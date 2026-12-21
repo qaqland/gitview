@@ -297,3 +297,30 @@ assert_revision() {
 	assert_failure
 	assert_output --partial 'repository not found'
 }
+
+@test "query: explicit SHA-1 and SHA-256 fixtures match Git across paths, refs and prefixes" {
+	local sha repo commit rev
+	for sha in 1 256; do
+		echo "sha: $sha"
+		repo=paths-sha$sha
+		use_named "$repo"
+		assert_history 'remove a initial' "$repo" -- a
+		assert_history 'nest a remove a initial' -N "$repo" -- a
+		assert_history 'restore note remove note initial' "$repo" -- note.txt
+		assert_history 'initial' "$repo" -- docs/中文.md
+		assert_pages 2 refs/heads/main -N b
+
+		commit=$(git rev-parse main~2)
+		for rev in "$commit" "${commit^^}" "${commit:0:8}" "${commit:0:40}"; do
+			assert_revision "$rev" "$commit"
+		done
+		run "$query" -r "${commit:0:7}" "$repo"
+		assert_failure
+		assert_output --partial 'revision not found'
+
+		use_fixture "refs-sha$sha"
+		for rev in refs/tags/tag-00001 refs/tags/annotated-00001; do
+			assert_revision "$rev"
+		done
+	done
+}

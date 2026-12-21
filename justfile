@@ -53,10 +53,14 @@ install-syncer:
 
 # Regenerated every time: it takes well under a second.
 fixtures: _build-index _build-query _build-genrepo _build-syncer _clean \
-    (_fixture "linear" "--commits" "100") \
-    (_fixture "merges") \
-    (_fixture "paths") \
-    (_fixture "refs" "--refs" "100")
+    (_fixture "linear" "linear" "--commits" "100") \
+    (_fixture "merges" "merges") \
+    (_fixture "paths" "paths") \
+    (_fixture "refs" "refs" "--refs" "100") \
+    (_fixture "paths-sha1" "paths" "-sha" "1") \
+    (_fixture "paths-sha256" "paths" "-sha" "256") \
+    (_fixture "refs-sha1" "refs" "-sha" "1" "--refs" "10") \
+    (_fixture "refs-sha256" "refs" "-sha" "256" "--refs" "10")
 
 clean-all:
     rm -rf '{{out}}' view-index/build view-utils/genrepo/genrepo view-utils/syncer/syncer
@@ -86,8 +90,8 @@ _clean:
     @rm -rf '{{out}}'
     @mkdir -p '{{out}}/repos'
 
-# The applet name is also the repository name; view-index reports to stderr.
-_fixture name *args:
-    @view-utils/genrepo/genrepo {{name}} --out '{{out}}/repos/{{name}}' {{args}}
+# `name` is the directory and repository name; view-index reports to stderr.
+_fixture name applet *args:
+    @view-utils/genrepo/genrepo {{applet}} --out '{{out}}/repos/{{name}}' {{args}}
     @view-index/build/view-index -t '{{db}}' -a '{{out}}/repos/{{name}}' 2>'{{out}}/{{name}}.log'
     @view-index/build/view-index -t '{{db}}' {{name}} 2>>'{{out}}/{{name}}.log'

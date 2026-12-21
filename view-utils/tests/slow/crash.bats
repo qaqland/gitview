@@ -5,7 +5,7 @@ load ../lib/sync.bash
 
 # What a reader gets for the default branch and for the new tip by hash.
 reader_refs() {
-	"$query" -t "$1/db" -r main merges 2>&1 || true
+	"$query" -t "$1/db" -r refs/heads/main merges 2>&1 || true
 	"$query" -t "$1/db" -r "$2" merges 2>&1 || true
 }
 

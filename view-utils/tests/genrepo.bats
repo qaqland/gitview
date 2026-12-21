@@ -71,3 +71,25 @@ assert_fixture_shape() {
 		assert_equal "$(git -C "$d/$app" rev-list --count --all)" 1
 	done
 }
+
+@test "genrepo: -sha 1 and -sha 256 set the object format deterministically" {
+	local d=$BATS_TEST_TMPDIR sha fmt len copy tip
+	for sha in 1 256; do
+		echo "sha: $sha"
+		fmt=sha$sha
+		len=40
+		if [[ $sha == 256 ]]; then len=64; fi
+		for copy in a b; do
+			"$genrepo" paths -sha "$sha" --out "$d/$fmt-$copy"
+			git -C "$d/$fmt-$copy" fsck --strict
+			assert_equal "$(git -C "$d/$fmt-$copy" rev-parse --show-object-format)" "$fmt"
+			tip=$(git -C "$d/$fmt-$copy" rev-parse main)
+			assert_equal "${#tip}" "$len"
+			git -C "$d/$fmt-$copy" for-each-ref --format='%(refname) %(objectname)' >"$d/manifest-$copy"
+		done
+		assert_files_equal "$d/manifest-a" "$d/manifest-b"
+	done
+	run "$genrepo" paths -sha 512 --out "$d/bad"
+	assert_equal "$status" 2
+	assert_not_exists "$d/bad"
+}
