@@ -52,7 +52,7 @@ pub async fn handler(
         .await
         .map_err(|e| e.with_path(&rev, &path))?;
 
-    let immutable = is_full_commit_hash(&ctx.rev.input);
+    let immutable = is_full_commit_hash(&ctx.rev);
     let etag = weak_etag(&state, "blob", &ctx.rev.commit_hash, None);
     if etag_matches(&headers, &etag) {
         return Ok(not_modified_response(&etag, immutable, false));
@@ -103,7 +103,7 @@ pub async fn preview_handler(
         .await
         .map_err(|e| e.with_path(&rev, &path))?;
 
-    let immutable = is_full_commit_hash(&ctx.rev.input);
+    let immutable = is_full_commit_hash(&ctx.rev);
     let etag = weak_etag(&state, "preview", &ctx.rev.commit_hash, None);
     if etag_matches(&headers, &etag) {
         return Ok(not_modified_response(&etag, immutable, false));
@@ -219,7 +219,7 @@ pub async fn raw_blob(
         .await
         .map_err(|e| e.with_path(&rev, &path))?;
 
-    let immutable = is_full_commit_hash(&ctx.rev.input);
+    let immutable = is_full_commit_hash(&ctx.rev);
     let etag = weak_etag(&state, "raw", &ctx.rev.commit_hash, None);
     if etag_matches(&headers, &etag) {
         return Ok(not_modified_response(&etag, immutable, false));

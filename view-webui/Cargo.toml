@@ -17,7 +17,7 @@ comrak = { version = "1.4", default-features = false }
 deadpool-sqlite = "0.15"
 getopts = "0.2"
 # Only local object reads; no SSH/HTTPS transports are needed.
-git2 = { version = "0.20", default-features = false }
+git2 = { version = "0.22", default-features = false }
 html-escape = "0.3"
 percent-encoding = "2"
 rusqlite = "0.43"

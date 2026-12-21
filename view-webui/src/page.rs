@@ -486,8 +486,8 @@ pub fn render_error(error: &AppError) -> String {
     })
 }
 
-pub fn is_full_commit_hash(rev: &str) -> bool {
-    rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
+pub fn is_full_commit_hash(rev: &ResolvedRev) -> bool {
+    rev.input.eq_ignore_ascii_case(&rev.commit_hash)
 }
 
 pub fn weak_etag(state: &AppState, format: &str, commit_hash: &str, extra: Option<&str>) -> String {

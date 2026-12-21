@@ -23,8 +23,10 @@ pub const DIFF_MAX_FILE_BYTES: usize = 1024 * 1024;
 fn init_git2_opts() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
-        // Skip recomputing SHA-1 on every object read; repositories are trusted local mirrors.
-        git2::opts::strict_hash_verification(false);
+        // Skip recomputing object hashes on every read; repositories are trusted local mirrors.
+        // SAFETY: Every libgit2 call in this crate goes through `init_git2_opts()` first;
+        // `Once` runs this once before any ODB read and serializes concurrent callers.
+        unsafe { git2::opts::strict_hash_verification(false) };
     });
 }
 
@@ -548,7 +550,7 @@ impl GitPort for GitRepository {
                 }
                 let stats = diff.stats()?;
                 let stat_buf = stats.to_buf(DiffStatsFormat::FULL, 80)?;
-                if let Some(stat_str) = stat_buf.as_str() {
+                if let Ok(stat_str) = stat_buf.as_str() {
                     out.push_str(stat_str);
                 }
                 out.push('\n');
@@ -613,7 +615,8 @@ fn find_commit<'repo>(
     repo: &'repo Repository,
     hash: &str,
 ) -> Result<git2::Commit<'repo>, DomainError> {
-    let oid = Oid::from_str(hash).map_err(|_| DomainError::RevNotFound)?;
+    let oid =
+        Oid::from_str_ext(hash, repo.object_format()).map_err(|_| DomainError::RevNotFound)?;
     repo.find_commit(oid).map_err(|_| DomainError::RevNotFound)
 }
 
@@ -624,7 +627,12 @@ fn read_commit_info(commit: &git2::Commit<'_>) -> Result<CommitInfo, DomainError
     Ok(CommitInfo {
         short_hash: short_hash(&hash),
         hash,
-        subject: commit.summary().unwrap_or("(no subject)").to_string(),
+        subject: commit
+            .summary()
+            .ok()
+            .flatten()
+            .unwrap_or("(no subject)")
+            .to_string(),
         message: commit.message().unwrap_or("").trim_end().to_string(),
         author: author.name().unwrap_or("unknown").to_string(),
         author_email: author.email().unwrap_or("").to_string(),
@@ -738,7 +746,7 @@ fn collect_changed_paths(
                 return Ok(());
             }
             let name_bytes = new_entry.name_bytes();
-            let Some(name) = new_entry.name() else {
+            let Ok(name) = new_entry.name() else {
                 continue;
             };
             let child_path = if prefix.is_empty() {
@@ -836,7 +844,7 @@ fn collect_changed_paths(
             {
                 continue;
             }
-            let Some(name) = old_entry.name() else {
+            let Ok(name) = old_entry.name() else {
                 continue;
             };
             let child_path = if prefix.is_empty() {
@@ -874,7 +882,7 @@ fn diff_for_paths<'repo>(
     if let Some(paths) = paths {
         opts.disable_pathspec_match(true);
         for path in paths {
-            opts.pathspec(path);
+            opts.pathspec(path)?;
         }
     }
     let diff = repo.diff_tree_to_tree(parent_tree, Some(tree), Some(&mut opts))?;
