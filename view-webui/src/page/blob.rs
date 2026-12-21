@@ -291,7 +291,13 @@ async fn render_lines(
     lines: Vec<String>,
     highlight_size_limit: i64,
 ) -> Result<Vec<String>, AppError> {
+    const ESCAPE_OFFLOAD_THRESHOLD: usize = 64 * 1024;
     if !crate::highlight::within_size_limit(size, highlight_size_limit) {
+        if size > ESCAPE_OFFLOAD_THRESHOLD {
+            return crate::runtime::spawn_cpu("render.source", move || escape_lines(&lines))
+                .await
+                .map_err(AppError::internal);
+        }
         let _timer = crate::debug_timing::start("render.source");
         return Ok(escape_lines(&lines));
     }

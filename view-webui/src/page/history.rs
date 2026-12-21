@@ -131,25 +131,26 @@ pub async fn load<R: RepositoryPort, G: GitPort>(
     limit: usize,
     detect_kind: bool,
 ) -> Result<HistoryPageView, DomainError> {
-    let current_kind = if !detect_kind {
-        None
-    } else if let Some(path) = &path {
-        git_port
-            .path_kind(repo.path.clone(), rev.commit_hash.clone(), path.clone())
-            .await?
-    } else {
-        Some(EntryKind::Tree)
-    };
-    let history = match path.as_deref() {
+    let (current_kind, history) = match path.as_deref() {
         Some(path) => {
-            repo_port
-                .path_log(repo.id, path, &rev.commit_hash, after, limit)
-                .await?
+            let kind_fut = async {
+                if detect_kind {
+                    git_port
+                        .path_kind(repo.path.clone(), rev.commit_hash.clone(), path.to_string())
+                        .await
+                } else {
+                    Ok(None)
+                }
+            };
+            let log_fut = repo_port.path_log(repo.id, path, &rev.commit_hash, after, limit);
+            tokio::try_join!(kind_fut, log_fut)?
         }
         None => {
-            repo_port
+            let kind = detect_kind.then_some(EntryKind::Tree);
+            let history = repo_port
                 .root_log(repo.id, &rev.commit_hash, after, limit)
-                .await?
+                .await?;
+            (kind, history)
         }
     };
     let entries = if history.hashes.is_empty() {
