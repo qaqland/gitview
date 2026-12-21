@@ -578,6 +578,11 @@ impl GitPort for GitRepository {
     }
 }
 
+fn open_repository(repo_path: &str) -> Result<Repository, git2::Error> {
+    let _timer = crate::debug_timing::start("git.open");
+    Repository::open_bare(repo_path)
+}
+
 async fn run<T, F>(operation: &'static str, repo_path: String, f: F) -> Result<T, DomainError>
 where
     T: Send + 'static,
@@ -585,7 +590,7 @@ where
 {
     init_git2_opts();
     crate::runtime::spawn_blocking_io(operation, move || {
-        let repo = Repository::open(&repo_path).or_else(|_| Repository::open_bare(&repo_path))?;
+        let repo = open_repository(&repo_path)?;
         f(&repo)
     })
     .await?
@@ -598,7 +603,7 @@ where
 {
     init_git2_opts();
     crate::runtime::spawn_cpu(operation, move || {
-        let repo = Repository::open(&repo_path).or_else(|_| Repository::open_bare(&repo_path))?;
+        let repo = open_repository(&repo_path)?;
         f(&repo)
     })
     .await?
