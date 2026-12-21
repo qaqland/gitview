@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use deadpool_sqlite::{Config, Hook, HookError, Pool, Runtime};
+use deadpool_sqlite::{Config, Hook, HookError, Pool, PoolConfig, Runtime, Timeouts};
 use view_query::{LogPath, QueryError};
 
 use crate::data::{
@@ -22,7 +22,16 @@ impl SqliteRepository {
             std::path::Path::new(&path).exists(),
             "database not found: {path}"
         );
-        let cfg = Config::new(path);
+        let max_size = std::thread::available_parallelism()
+            .map(|n| n.get() * 2)
+            .unwrap_or(8)
+            .clamp(4, 16);
+        let mut cfg = Config::new(path);
+        cfg.pool = Some(PoolConfig {
+            max_size,
+            timeouts: Timeouts::wait_millis(5_000),
+            ..Default::default()
+        });
         let pool = cfg
             .builder(Runtime::Tokio1)?
             .post_create(Hook::async_fn(|conn, _| {
