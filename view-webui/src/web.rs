@@ -40,10 +40,19 @@ impl AppState {
 
     /// Re-reads the configuration file; a broken one leaves the old settings in place.
     pub async fn reload(&self, cli: &Cli) {
-        let mut next = match AppConfig::reload(cli) {
-            Ok(next) => next,
-            Err(error) => {
+        let cli = cli.clone();
+        let mut next = match crate::runtime::spawn_blocking_io("config.reload", move || {
+            AppConfig::reload(&cli)
+        })
+        .await
+        {
+            Ok(Ok(next)) => next,
+            Ok(Err(error)) => {
                 tracing::error!("reload failed, keeping the old configuration: {error:#}");
+                return;
+            }
+            Err(error) => {
+                tracing::error!("reload task failed, keeping the old configuration: {error}");
                 return;
             }
         };

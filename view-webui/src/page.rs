@@ -24,8 +24,10 @@ pub mod tree;
 const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PathView {
-    Tree,
+enum PathView<'a> {
+    Tree {
+        description: Option<&'a str>,
+    },
     Blob {
         previewable: bool,
     },
@@ -36,10 +38,10 @@ enum PathView {
     },
 }
 
-impl PathView {
+impl PathView<'_> {
     fn op(self) -> &'static str {
         match self {
-            Self::Tree => "tree",
+            Self::Tree { .. } => "tree",
             Self::Blob { .. } => "blob",
             Self::Preview => "preview",
             Self::Log { .. } => "log",
@@ -48,7 +50,7 @@ impl PathView {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Tree => "Tree",
+            Self::Tree { .. } => "Tree",
             Self::Blob { .. } => "Blob",
             Self::Preview => "Preview",
             Self::Log { .. } => "History",
@@ -57,7 +59,7 @@ impl PathView {
 
     fn action(self) -> Action {
         match self {
-            Self::Tree => Action::Tree,
+            Self::Tree { .. } => Action::Tree,
             Self::Blob { .. } => Action::Blob,
             Self::Preview => Action::Preview,
             Self::Log { .. } => Action::History,
@@ -66,7 +68,7 @@ impl PathView {
 
     fn entry_kind(self, path: &str) -> Option<EntryKind> {
         match self {
-            Self::Tree => Some(EntryKind::Tree),
+            Self::Tree { .. } => Some(EntryKind::Tree),
             Self::Blob { .. } | Self::Preview => Some(EntryKind::Blob),
             Self::Log { current_kind, .. } => {
                 if path.is_empty() {
@@ -80,7 +82,7 @@ impl PathView {
 
     fn previewable(self) -> bool {
         match self {
-            Self::Tree => false,
+            Self::Tree { .. } => false,
             Self::Blob { previewable } | Self::Log { previewable, .. } => previewable,
             Self::Preview => true,
         }
@@ -93,7 +95,7 @@ enum PageFrame<'a> {
         repo: &'a RepositoryRecord,
         rev: &'a ResolvedRev,
         path: &'a str,
-        view: PathView,
+        view: PathView<'a>,
     },
     Commit {
         repo: &'a str,
@@ -748,21 +750,21 @@ fn path_header(
     repository: &RepositoryRecord,
     rev: &ResolvedRev,
     path: &str,
-    view: PathView,
+    view: PathView<'_>,
 ) -> PageHeader {
     let repo = &repository.name;
     let rev_input = &rev.input;
     let rev_root_href = path_route(repo, "tree", rev_input, "");
 
     let context = if path.is_empty() {
-        if matches!(view, PathView::Tree) {
-            let desc = config
-                .site
-                .description(repo, || repos::read_description(&repository.path));
-            let desc = desc.trim();
-            (!desc.is_empty()).then(|| HeaderContext::Text(desc.to_string()))
-        } else {
-            None
+        match view {
+            PathView::Tree {
+                description: Some(desc),
+            } => {
+                let desc = desc.trim();
+                (!desc.is_empty()).then(|| HeaderContext::Text(desc.to_string()))
+            }
+            _ => None,
         }
     } else {
         let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();

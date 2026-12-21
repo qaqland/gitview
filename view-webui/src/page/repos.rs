@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::Read as _;
+use std::path::Path;
 
 use askama::Template;
 use axum::{
@@ -65,7 +67,7 @@ pub async fn handler(
         return Ok(plain_text_response(out, true));
     }
     let title = config.site.title();
-    let readme = load_readme(&config.site);
+    let readme = load_readme(&config.site).await?;
     let html = render_page(&rows, title, readme)?;
     let mut response = Html(html).into_response();
     response
@@ -108,7 +110,7 @@ pub async fn load<R: RepositoryPort>(
         crate::runtime::spawn_blocking_io("fs.read_description", move || {
             need_fs
                 .into_iter()
-                .map(|(idx, path)| (idx, read_description_raw(&path)))
+                .map(|(idx, path)| (idx, read_description(&path)))
                 .collect::<Vec<_>>()
         })
         .await?
@@ -130,14 +132,34 @@ pub async fn load<R: RepositoryPort>(
 }
 
 /// The configured local Markdown file; missing or unsuitable files show nothing.
-fn load_readme(site: &SiteConfig) -> Option<String> {
-    let path = site.readme()?;
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.len() > PREVIEW_LIMIT || bytes.contains(&0) {
+async fn load_readme(site: &SiteConfig) -> Result<Option<String>, AppError> {
+    let Some(path) = site.readme().map(Path::to_path_buf) else {
+        return Ok(None);
+    };
+    let text = crate::runtime::spawn_blocking_io("fs.read_readme", move || {
+        read_limited_utf8(&path, PREVIEW_LIMIT)
+    })
+    .await
+    .map_err(AppError::internal)?;
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    let html = crate::runtime::spawn_cpu("render.readme", move || render_markdown_document(&text))
+        .await
+        .map_err(AppError::internal)?;
+    Ok(Some(html))
+}
+
+fn read_limited_utf8(path: &Path, limit: usize) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    // Read at most limit + 1 bytes so oversized files are rejected without
+    // loading the entire file into memory.
+    let mut bytes = Vec::new();
+    file.take((limit + 1) as u64).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > limit || bytes.contains(&0) {
         return None;
     }
-    let text = std::str::from_utf8(&bytes).ok()?;
-    Some(render_markdown_document(text))
+    String::from_utf8(bytes).ok()
 }
 
 fn format_updated(row: &RepoListRow) -> String {
@@ -171,14 +193,11 @@ fn render_page(
 }
 
 /// The repo's own description; `None` when empty or Git's placeholder.
+/// `view-index` always stores the resolved gitdir in `repository_path`, so
+/// reading `description` directly avoids opening libgit2 and matches
+/// `git2::Repository::path()` (including linked worktrees).
 pub(super) fn read_description(repo_path: &str) -> Option<String> {
-    let _timer = crate::debug_timing::start("fs.read_description");
-    read_description_raw(repo_path)
-}
-
-fn read_description_raw(repo_path: &str) -> Option<String> {
-    let repo = git2::Repository::open(repo_path).ok()?;
-    let content = std::fs::read_to_string(repo.path().join("description")).ok()?;
+    let content = std::fs::read_to_string(Path::new(repo_path).join("description")).ok()?;
     let content = content.trim();
     (!content.is_empty() && !content.starts_with("Unnamed repository;"))
         .then(|| content.to_string())

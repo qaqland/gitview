@@ -7,6 +7,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 
+use crate::config;
 use crate::data::{EntryKind, GitPort, ReadmeView, RepositoryRecord, ResolvedRev, TreeEntryView};
 use crate::error::{AppError, DomainError};
 use crate::format::human_size;
@@ -109,7 +110,23 @@ pub async fn handler(
         }
         plain_text_response(out, true)
     } else {
-        Html(render_page(&page)?).into_response()
+        let description = if page.path.is_empty() {
+            let config = config::current();
+            let own = if config.site.has_explicit_description(&page.repo.name) {
+                None
+            } else {
+                let repo_path = page.repo.path.clone();
+                crate::runtime::spawn_blocking_io("fs.read_description", move || {
+                    super::repos::read_description(&repo_path)
+                })
+                .await
+                .map_err(AppError::internal)?
+            };
+            Some(config.site.description(&page.repo.name, || own))
+        } else {
+            None
+        };
+        Html(render_page(&page, description.as_deref())?).into_response()
     };
 
     apply_cache_headers(&mut response, &etag, immutable, true);
@@ -142,7 +159,7 @@ pub async fn load<G: GitPort>(
     })
 }
 
-fn render_page(page: &TreePage) -> Result<String, AppError> {
+fn render_page(page: &TreePage, description: Option<&str>) -> Result<String, AppError> {
     let repo_name = &page.repo.name;
     let rev = &page.rev_name;
     let path = &page.path;
@@ -150,7 +167,7 @@ fn render_page(page: &TreePage) -> Result<String, AppError> {
         repo: &page.repo,
         rev: &page.rev,
         path,
-        view: PathView::Tree,
+        view: PathView::Tree { description },
     });
     let parent_href =
         (!path.is_empty()).then(|| path_route(repo_name, "tree", rev, &parent_path(path)));
