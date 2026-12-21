@@ -22,8 +22,10 @@ test-slow *args: fixtures
 # ShellCheck cannot follow their assignments across files/test cases.
 [doc('shfmt, ShellCheck and py_compile')]
 lint:
+    shfmt -d view-utils/set-version.sh
     shfmt -d {{tests}}/*.bash {{tests}}/lib/*.bash
     shfmt -d -ln bats {{tests}}/*.bats {{tests}}/slow/*.bats
+    shellcheck -s sh view-utils/set-version.sh
     shellcheck -x -P {{tests}} -s bash -e SC2034 {{tests}}/helper.bash
     shellcheck -s bash -e SC2154 {{tests}}/lib/*.bash
     shellcheck -s bats -e SC2154,SC2030,SC2031 {{tests}}/*.bats {{tests}}/slow/*.bats
@@ -35,6 +37,7 @@ fmt:
     cargo fmt --manifest-path view-webui/Cargo.toml
     gofmt -w view-utils/genrepo view-utils/syncer
     prettier --write view-webui/static/*.css
+    shfmt -w view-utils/set-version.sh
     shfmt -w {{tests}}/*.bash {{tests}}/lib/*.bash
     shfmt -w -ln bats {{tests}}/*.bats {{tests}}/slow/*.bats
 
