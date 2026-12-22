@@ -1,5 +1,11 @@
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
+/// Absolute web links open in a new tab; repository routes and mail links do not.
+pub fn is_external(url: &str) -> bool {
+    url.starts_with("//")
+        || url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+}
+
 pub fn segment(value: &str) -> String {
     const ENCODE: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
         .remove(b'-')

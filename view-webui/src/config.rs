@@ -123,6 +123,12 @@ pub struct Link {
     pub url: String,
 }
 
+impl Link {
+    pub fn external(&self) -> bool {
+        crate::url::is_external(&self.url)
+    }
+}
+
 fn link_label<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
     let label = String::deserialize(de)?;
     if label.trim().is_empty() {

@@ -30,7 +30,7 @@
     <nav class="ext-links" aria-label="{{ layout.header.links_label }}">
       <ul class="inline-list">
         {%- for link in layout.header.links %}
-        <li><a href="{{ link.url }}">{{ link.label }}</a></li>
+        <li><a href="{{ link.url }}"{% if link.external() %} target="_blank"{% endif %}>{{ link.label }}</a></li>
         {%- endfor %}
       </ul>
     </nav>

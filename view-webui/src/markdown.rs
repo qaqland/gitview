@@ -189,8 +189,7 @@ fn is_external_anchor_tag(tag: &str) -> bool {
     let Some(end) = href.find('"') else {
         return false;
     };
-    let url = &href[..end];
-    url.starts_with("http://") || url.starts_with("https://") || url.starts_with("//")
+    crate::url::is_external(&href[..end])
 }
 
 #[cfg(test)]
