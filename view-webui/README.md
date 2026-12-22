@@ -1,17 +1,32 @@
 # view-webui
 
-A read-only web interface for Git repositories indexed by [view-index](../view-index).
+A read-only web interface for Git repositories indexed by
+[view-index](../view-index).
 
-## Run
+## Usage
 
-From `view-webui/`, point the server at an existing index and open <http://127.0.0.1:3000>:
+Point the server at an existing index:
 
 ```sh
-cargo run -- -t /path/to/view.db
+view-webui -t /path/to/view.db
 ```
 
-No configuration file is required. To customize the site, copy [gitview.example.toml](gitview.example.toml) to `./gitview.toml`, or select a file with `-c FILE` or `VIEW_CONFIG` (`-c` wins). On Unix, send SIGHUP after creating or editing the file; a failed reload leaves the active settings unchanged.
+Then open <http://127.0.0.1:3000>. Run `view-webui -h` for command-line
+options. No configuration file is required; see
+[gitview.example.toml](gitview.example.toml) to customize the site.
+
+## Diff limits
+
+Commit pages render at most 100 changed files and 3000 patch lines. In
+multi-file commits, files over 800 patch lines are omitted. Single-file diffs
+are truncated at a hunk boundary when possible. Diffs for files over 1 MiB
+are not rendered, and long lines are shortened.
+
+Line statistics are computed independently of the displayed lines where
+possible. They are marked partial when file or input limits prevent complete
+statistics. The complete `.diff` and `.patch` downloads remain available.
 
 ## Tests
 
-Run `cargo test --locked` from `view-webui/`. If the shared fixtures are missing, prepare them once with `just fixtures` at the top.
+Run `cargo test --locked` from `view-webui/`. If the shared fixtures are
+missing, prepare them once with `just fixtures` at the repository root.
