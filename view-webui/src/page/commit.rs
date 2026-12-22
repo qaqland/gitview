@@ -10,11 +10,10 @@ use super::{
     not_modified_response, require_repo, weak_etag,
 };
 use crate::data::{
-    CommitDiffView, CommitInfo, DiffLineStats, DiffTruncation, FileDiffNotice, GitPort, LineStats,
-    RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
+    CommitDiffView, CommitInfo, DiffLineKind, DiffLineStats, DiffTruncation, FileDiffNotice,
+    GitPort, LineStats, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
 };
 use crate::error::{AppError, DomainError};
-use crate::format::human_size;
 use crate::url::path_route;
 use crate::web::AppState;
 
@@ -22,12 +21,6 @@ use crate::web::AppState;
 pub struct CommitPage {
     pub repo: RepositoryRecord,
     pub diff: CommitDiffView,
-}
-
-enum FileNotice {
-    Binary,
-    TooLarge(String),
-    Incomplete,
 }
 
 struct ChangedFileRow {
@@ -39,7 +32,7 @@ struct ChangedFileRow {
     view_label: &'static str,
     anchor: String,
     diff: Vec<DiffLine>,
-    notice: Option<FileNotice>,
+    notice: Option<FileDiffNotice>,
 }
 
 struct DiffLine {
@@ -65,7 +58,7 @@ struct CommitTemplate {
     diff_href: String,
     patch_href: String,
     files_truncated: bool,
-    truncation_reason: Option<String>,
+    truncations: Vec<DiffTruncation>,
 }
 
 pub async fn handler(
@@ -210,17 +203,11 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
                     .patch_lines
                     .iter()
                     .map(|line| DiffLine {
-                        class: diff_line_class(line),
-                        text: line.clone(),
+                        class: diff_line_class(line.kind),
+                        text: line.text.clone(),
                     })
                     .collect(),
-                notice: file.notice.map(|notice| match notice {
-                    FileDiffNotice::Binary => FileNotice::Binary,
-                    FileDiffNotice::TooLarge(limit) => {
-                        FileNotice::TooLarge(human_size(limit as u64))
-                    }
-                    FileDiffNotice::Incomplete => FileNotice::Incomplete,
-                }),
+                notice: file.notice,
             }
         })
         .collect();
@@ -245,51 +232,64 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
         files,
         diff_href: path_route(repo, "commit", &format!("{}.diff", c.hash), ""),
         patch_href: path_route(repo, "commit", &format!("{}.patch", c.hash), ""),
-        files_truncated: matches!(diff.truncation, Some(DiffTruncation::Files(_))),
-        truncation_reason: truncation_reason(diff.truncation),
+        files_truncated: diff
+            .truncations
+            .iter()
+            .any(|t| matches!(t, DiffTruncation::Files { .. })),
+        truncations: diff.truncations.clone(),
     })
 }
 
-fn truncation_reason(truncation: Option<DiffTruncation>) -> Option<String> {
-    match truncation? {
-        DiffTruncation::Files(max) => Some(format!("Only the first {max} files are shown.")),
-        DiffTruncation::Lines(max) => Some(format!("Only the first {max} diff lines are shown.")),
-        DiffTruncation::FileSize(max) => Some(format!(
-            "Diffs for files over {} are not shown.",
-            human_size(max as u64)
-        )),
-        DiffTruncation::LineLength(max) => {
-            Some(format!("Diff lines over {max} characters are shortened."))
-        }
+fn diff_line_class(kind: DiffLineKind) -> &'static str {
+    match kind {
+        DiffLineKind::Header => "diff-head",
+        DiffLineKind::Hunk => "diff-hunk",
+        DiffLineKind::Add => "diff-add",
+        DiffLineKind::Del => "diff-del",
+        DiffLineKind::Context => "",
     }
 }
 
-pub(super) fn diff_line_class(line: &str) -> &'static str {
-    const HEADERS: [&str; 11] = [
-        "diff --git ",
-        "index ",
-        "new file mode ",
-        "deleted file mode ",
-        "old mode ",
-        "new mode ",
-        "similarity index ",
-        "rename from ",
-        "rename to ",
-        "Binary files ",
-        "GIT binary patch",
-    ];
-    if HEADERS.iter().any(|prefix| line.starts_with(prefix))
-        || line.starts_with("--- ")
-        || line.starts_with("+++ ")
-    {
-        "diff-head"
-    } else if line.starts_with('+') {
-        "diff-add"
-    } else if line.starts_with('-') {
-        "diff-del"
-    } else if line.starts_with("@@") {
-        "diff-hunk"
-    } else {
-        ""
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_notices_explain_rendered_line_budget_and_omissions() {
+        assert_eq!(
+            DiffTruncation::PageLines {
+                shown: 2450,
+                limit: 3000,
+                omitted_files: 2,
+            }
+            .to_string(),
+            "Showing 2450/3000 patch lines (2 file(s) omitted)."
+        );
+        assert_eq!(
+            DiffTruncation::FileLines {
+                omitted_files: 1,
+                limit: 800,
+            }
+            .to_string(),
+            "1 large file(s) omitted (over 800 patch lines)."
+        );
+        assert_eq!(
+            DiffTruncation::SingleFileLines {
+                shown: 2800,
+                limit: 3000,
+            }
+            .to_string(),
+            "Showing 2800/3000 patch lines."
+        );
+        assert!(!FileDiffNotice::Binary.offers_download());
+        assert!(FileDiffNotice::Omitted.offers_download());
+        assert_eq!(
+            FileDiffNotice::TooManyLines {
+                lines: 1200,
+                limit: 800
+            }
+            .to_string(),
+            "Diff omitted (1200 patch lines; limit 800)."
+        );
     }
 }

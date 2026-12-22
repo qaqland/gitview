@@ -86,9 +86,10 @@
     </div>
     {%- endif %}
   </section>
-  {%- if let Some(reason) = truncation_reason %}
+  {%- if !truncations.is_empty() %}
   <p class="notice">
-    {{ reason }} Download the complete
+    {%- for reason in truncations %}{{ reason }} {% endfor -%}
+    Download the complete
     <a href="{{ diff_href }}">.diff</a> or
     <a href="{{ patch_href }}">.patch</a>.
   </p>
@@ -108,26 +109,15 @@
       {%- endfor %}
     </div>
     {%- endif %}
-    {%- match file.notice %}
-    {%- when Some(FileNotice::Binary) %}
-    <p class="muted">Binary file diff is not displayed.</p>
-    {%- when Some(FileNotice::TooLarge(limit)) %}
+    {%- if let Some(notice) = file.notice %}
     <p class="muted">
-      File exceeds the {{ limit }} diff limit. Download
+      {{ notice }}{% if notice.offers_download() %} Download
       <a href="{{ diff_href }}">.diff</a> or
-      <a href="{{ patch_href }}">.patch</a>.
+      <a href="{{ patch_href }}">.patch</a>.{% endif %}
     </p>
-    {%- when Some(FileNotice::Incomplete) %}
-    <p class="muted">
-      This diff is incomplete. Download
-      <a href="{{ diff_href }}">.diff</a> or
-      <a href="{{ patch_href }}">.patch</a>.
-    </p>
-    {%- when None %}
-    {%- if file.diff.is_empty() %}
+    {%- else if file.diff.is_empty() %}
     <p class="muted">No text diff is available for this file.</p>
     {%- endif %}
-    {%- endmatch %}
   </section>
   {%- endfor %}
 {%- endblock %}

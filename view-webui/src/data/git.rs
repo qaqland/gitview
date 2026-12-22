@@ -6,9 +6,9 @@ use async_trait::async_trait;
 use git2::{Delta, DiffFormat, DiffOptions, DiffStatsFormat, ObjectType, Oid, Patch, Repository};
 
 use crate::data::{
-    BlobContent, BlobLookup, ChangedFile, CommitDiffView, CommitInfo, DiffLineStats,
-    DiffTruncation, EntryKind, FileDiffNotice, GitPort, LineStats, PreviewLookup, RawBlobLookup,
-    ReadmeView, ResolvedRev, TreeData, TreeEntryView, short_hash,
+    BlobContent, BlobLookup, ChangedFile, CommitDiffView, CommitInfo, DiffLineKind, DiffLineStats,
+    DiffTruncation, EntryKind, FileDiffNotice, GitPort, LineStats, PatchLine, PreviewLookup,
+    RawBlobLookup, ReadmeView, ResolvedRev, TreeData, TreeEntryView, short_hash,
 };
 use crate::error::DomainError;
 use crate::format::utc_time_without_zone;
@@ -16,9 +16,32 @@ use crate::markdown::{PREVIEW_LIMIT, can_preview, is_preview_path, render_previe
 
 pub const BLOB_DISPLAY_LIMIT: usize = 1024 * 1024;
 pub const DIFF_MAX_FILES: usize = 100;
-pub const DIFF_MAX_LINES: usize = 1000;
+pub const DIFF_MAX_LINES: usize = 3000;
+pub const DIFF_MAX_FILE_LINES: usize = 800;
 pub const DIFF_MAX_LINE_CHARS: usize = 5000;
 pub const DIFF_MAX_FILE_BYTES: usize = 1024 * 1024;
+pub const DIFF_MAX_STATS_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug)]
+struct DiffLimits {
+    max_files: usize,
+    max_lines: usize,
+    max_file_lines: usize,
+    max_line_chars: usize,
+    max_file_bytes: usize,
+    max_stats_bytes: usize,
+}
+
+impl DiffLimits {
+    const DEFAULT: Self = Self {
+        max_files: DIFF_MAX_FILES,
+        max_lines: DIFF_MAX_LINES,
+        max_file_lines: DIFF_MAX_FILE_LINES,
+        max_line_chars: DIFF_MAX_LINE_CHARS,
+        max_file_bytes: DIFF_MAX_FILE_BYTES,
+        max_stats_bytes: DIFF_MAX_STATS_BYTES,
+    };
+}
 
 fn init_git2_opts() {
     static INIT: Once = Once::new();
@@ -324,172 +347,7 @@ impl GitPort for GitRepository {
         hash: String,
     ) -> Result<CommitDiffView, DomainError> {
         run_cpu("git.commit_diff", repo_path, move |repo| {
-            let commit = find_commit(repo, &hash)?;
-            let commit_info = read_commit_info(&commit)?;
-            let tree = commit.tree()?;
-            let parent_tree = if commit.parent_count() == 0 {
-                None
-            } else {
-                Some(commit.parent(0)?.tree()?)
-            };
-
-            let mut changed_paths = Vec::new();
-            let mut files_truncated = false;
-            collect_changed_paths(
-                repo,
-                parent_tree.as_ref(),
-                Some(&tree),
-                "",
-                Some(DIFF_MAX_FILES),
-                &mut changed_paths,
-                &mut files_truncated,
-            )?;
-
-            if changed_paths.is_empty() && !files_truncated {
-                return Ok(CommitDiffView {
-                    commit: commit_info,
-                    files_changed: 0,
-                    line_stats: DiffLineStats::Complete(LineStats {
-                        additions: 0,
-                        deletions: 0,
-                    }),
-                    files: Vec::new(),
-                    truncation: None,
-                });
-            }
-
-            let mut diff = diff_for_paths(repo, parent_tree.as_ref(), &tree, Some(&changed_paths))?;
-            if !files_truncated
-                && diff.deltas().len() <= DIFF_MAX_FILES
-                && has_add_and_delete(&diff)
-            {
-                diff.find_similar(None)?;
-            }
-
-            let odb = repo.odb()?;
-            let mut files = Vec::new();
-            let mut remaining = DIFF_MAX_LINES;
-            let mut insertions = 0;
-            let mut deletions = 0;
-            let mut has_line_stats = false;
-            let mut stats_incomplete = files_truncated;
-            let mut lines_truncated = false;
-            let mut has_too_large = false;
-            let mut lines_shortened = false;
-
-            for idx in 0..diff.deltas().len() {
-                let Some(delta) = diff.get_delta(idx) else {
-                    continue;
-                };
-                let path = delta
-                    .new_file()
-                    .path()
-                    .or_else(|| delta.old_file().path())
-                    .and_then(Path::to_str)
-                    .unwrap_or("")
-                    .to_string();
-                let old_path = delta
-                    .old_file()
-                    .path()
-                    .and_then(Path::to_str)
-                    .filter(|old| *old != path)
-                    .map(ToOwned::to_owned);
-                let is_submodule = delta.new_file().mode() == git2::FileMode::Commit
-                    || delta.old_file().mode() == git2::FileMode::Commit;
-                let status = delta_status(delta.status()).to_string();
-
-                let mut is_binary = delta.flags().is_binary();
-                let mut notice = (!is_submodule && is_binary).then_some(FileDiffNotice::Binary);
-                let mut line_stats = None;
-                let mut patch_lines = Vec::new();
-
-                if !is_submodule && !is_binary {
-                    let old_size = blob_header_size(&odb, delta.old_file().id());
-                    let new_size = blob_header_size(&odb, delta.new_file().id());
-                    if old_size > DIFF_MAX_FILE_BYTES || new_size > DIFF_MAX_FILE_BYTES {
-                        notice = Some(FileDiffNotice::TooLarge(DIFF_MAX_FILE_BYTES));
-                        has_too_large = true;
-                    } else if remaining == 0 {
-                        notice = Some(FileDiffNotice::Incomplete);
-                        lines_truncated = true;
-                    } else if let Some(mut patch) = Patch::from_diff(&diff, idx)? {
-                        if patch.delta().flags().is_binary() {
-                            is_binary = true;
-                            notice = Some(FileDiffNotice::Binary);
-                        } else {
-                            let (_, adds, dels) = patch.line_stats()?;
-                            line_stats = Some(LineStats {
-                                additions: adds,
-                                deletions: dels,
-                            });
-                            let buffer = patch.to_buf()?;
-                            let text = String::from_utf8_lossy(&buffer);
-                            for line in text.lines() {
-                                if remaining == 0 {
-                                    notice = Some(FileDiffNotice::Incomplete);
-                                    lines_truncated = true;
-                                    break;
-                                }
-                                let (line_str, line_cut) = truncate_diff_line(line);
-                                if line_cut {
-                                    notice = Some(FileDiffNotice::Incomplete);
-                                    lines_shortened = true;
-                                }
-                                patch_lines.push(line_str);
-                                remaining -= 1;
-                            }
-                        }
-                    }
-                }
-
-                if let Some(stats) = line_stats {
-                    has_line_stats = true;
-                    insertions += stats.additions;
-                    deletions += stats.deletions;
-                } else if !is_submodule && !is_binary {
-                    stats_incomplete = true;
-                }
-
-                files.push(ChangedFile {
-                    path,
-                    old_path,
-                    status,
-                    line_stats,
-                    is_submodule,
-                    patch_lines,
-                    notice,
-                });
-            }
-
-            let totals = LineStats {
-                additions: insertions,
-                deletions,
-            };
-            let line_stats = if !stats_incomplete {
-                DiffLineStats::Complete(totals)
-            } else if has_line_stats {
-                DiffLineStats::Partial(totals)
-            } else {
-                DiffLineStats::Unknown
-            };
-            let truncation = if files_truncated {
-                Some(DiffTruncation::Files(DIFF_MAX_FILES))
-            } else if lines_truncated {
-                Some(DiffTruncation::Lines(DIFF_MAX_LINES))
-            } else if has_too_large {
-                Some(DiffTruncation::FileSize(DIFF_MAX_FILE_BYTES))
-            } else if lines_shortened {
-                Some(DiffTruncation::LineLength(DIFF_MAX_LINE_CHARS))
-            } else {
-                None
-            };
-            Ok(CommitDiffView {
-                commit: commit_info,
-                files_changed: files.len(),
-                line_stats,
-                files,
-                truncation,
-            })
+            build_commit_diff(repo, &hash, DiffLimits::DEFAULT)
         })
         .await
     }
@@ -696,12 +554,380 @@ fn blob_header_size(odb: &git2::Odb<'_>, oid: Oid) -> usize {
     odb.read_header(oid).map(|(size, _)| size).unwrap_or(0)
 }
 
-fn truncate_diff_line(line: &str) -> (String, bool) {
-    if line.len() <= DIFF_MAX_LINE_CHARS {
+fn build_commit_diff(
+    repo: &Repository,
+    hash: &str,
+    limits: DiffLimits,
+) -> Result<CommitDiffView, DomainError> {
+    let commit = find_commit(repo, hash)?;
+    let commit_info = read_commit_info(&commit)?;
+    let tree = commit.tree()?;
+    let parent_tree = if commit.parent_count() == 0 {
+        None
+    } else {
+        Some(commit.parent(0)?.tree()?)
+    };
+
+    let mut changed_paths = Vec::new();
+    let mut files_truncated = false;
+    collect_changed_paths(
+        repo,
+        parent_tree.as_ref(),
+        Some(&tree),
+        "",
+        Some(limits.max_files),
+        &mut changed_paths,
+        &mut files_truncated,
+    )?;
+
+    if changed_paths.is_empty() && !files_truncated {
+        return Ok(CommitDiffView {
+            commit: commit_info,
+            files_changed: 0,
+            line_stats: DiffLineStats::Complete(LineStats {
+                additions: 0,
+                deletions: 0,
+            }),
+            files: Vec::new(),
+            truncations: Vec::new(),
+        });
+    }
+
+    let mut diff = diff_for_paths(repo, parent_tree.as_ref(), &tree, Some(&changed_paths))?;
+    if !files_truncated && diff.deltas().len() <= limits.max_files && has_add_and_delete(&diff) {
+        diff.find_similar(None)?;
+    }
+
+    let odb = repo.odb()?;
+    let delta_count = diff.deltas().len();
+    let single_file_commit = delta_count == 1 && !files_truncated;
+    let mut files = Vec::with_capacity(delta_count);
+    let mut remaining = limits.max_lines;
+    let mut page_budget_exhausted = false;
+    let mut rendered_lines = 0;
+    let mut omitted_by_page_limit = 0;
+    let mut omitted_by_file_limit = 0;
+    let mut stats_bytes = 0usize;
+    let mut insertions = 0;
+    let mut deletions = 0;
+    let mut has_line_stats = false;
+    let mut stats_incomplete = files_truncated;
+    let mut lines_truncated = false;
+    let mut has_too_large = false;
+    let mut stats_limit_hit = false;
+    let mut lines_shortened = false;
+
+    for idx in 0..delta_count {
+        let Some(delta) = diff.get_delta(idx) else {
+            continue;
+        };
+        let path = delta
+            .new_file()
+            .path()
+            .or_else(|| delta.old_file().path())
+            .and_then(Path::to_str)
+            .unwrap_or("")
+            .to_string();
+        let old_path = delta
+            .old_file()
+            .path()
+            .and_then(Path::to_str)
+            .filter(|old| *old != path)
+            .map(ToOwned::to_owned);
+        let is_submodule = delta.new_file().mode() == git2::FileMode::Commit
+            || delta.old_file().mode() == git2::FileMode::Commit;
+        let status = delta_status(delta.status()).to_string();
+
+        let mut is_binary = delta.flags().is_binary();
+        let mut notice = (!is_submodule && is_binary).then_some(FileDiffNotice::Binary);
+        let mut line_stats = None;
+        let mut patch_lines = Vec::new();
+
+        if !is_submodule && !is_binary {
+            let old_size = blob_header_size(&odb, delta.old_file().id());
+            let new_size = blob_header_size(&odb, delta.new_file().id());
+            let file_bytes = old_size.saturating_add(new_size);
+            if old_size > limits.max_file_bytes || new_size > limits.max_file_bytes {
+                notice = Some(FileDiffNotice::TooLarge(limits.max_file_bytes));
+                has_too_large = true;
+            } else if stats_bytes.saturating_add(file_bytes) > limits.max_stats_bytes {
+                notice = Some(FileDiffNotice::StatsSize(limits.max_stats_bytes));
+                stats_limit_hit = true;
+            } else {
+                stats_bytes = stats_bytes.saturating_add(file_bytes);
+                if let Some(mut patch) = Patch::from_diff(&diff, idx)? {
+                    if patch.delta().flags().is_binary() {
+                        is_binary = true;
+                        notice = Some(FileDiffNotice::Binary);
+                    } else {
+                        let (_, adds, dels) = patch.line_stats()?;
+                        line_stats = Some(LineStats {
+                            additions: adds,
+                            deletions: dels,
+                        });
+                        let (header_lines, total_lines) = patch_total_lines(&mut patch)?;
+                        if !single_file_commit && total_lines > limits.max_file_lines {
+                            notice = Some(FileDiffNotice::TooManyLines {
+                                lines: total_lines,
+                                limit: limits.max_file_lines,
+                            });
+                            omitted_by_file_limit += 1;
+                        } else if page_budget_exhausted {
+                            notice = Some(FileDiffNotice::Omitted);
+                            omitted_by_page_limit += 1;
+                        } else if total_lines <= remaining {
+                            let (lines, cut) = collect_patch_lines(
+                                &mut patch,
+                                total_lines,
+                                limits.max_line_chars,
+                            )?;
+                            remaining -= lines.len();
+                            rendered_lines += lines.len();
+                            patch_lines = lines;
+                            if cut {
+                                notice = Some(FileDiffNotice::LineShortened);
+                                lines_shortened = true;
+                            }
+                        } else if single_file_commit {
+                            let budget = hunk_boundary_budget(&patch, header_lines, remaining)?;
+                            let (lines, cut) =
+                                collect_patch_lines(&mut patch, budget, limits.max_line_chars)?;
+                            let shown = lines.len();
+                            remaining = remaining.saturating_sub(shown);
+                            rendered_lines += shown;
+                            patch_lines = lines;
+                            lines_truncated = true;
+                            if cut {
+                                lines_shortened = true;
+                            }
+                            notice = Some(FileDiffNotice::Truncated {
+                                shown,
+                                total: total_lines,
+                            });
+                        } else {
+                            page_budget_exhausted = true;
+                            lines_truncated = true;
+                            omitted_by_page_limit += 1;
+                            notice = Some(FileDiffNotice::Omitted);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(stats) = line_stats {
+            has_line_stats = true;
+            insertions += stats.additions;
+            deletions += stats.deletions;
+        } else if !is_submodule && !is_binary {
+            stats_incomplete = true;
+        }
+
+        files.push(ChangedFile {
+            path,
+            old_path,
+            status,
+            line_stats,
+            is_submodule,
+            patch_lines,
+            notice,
+        });
+    }
+
+    let totals = LineStats {
+        additions: insertions,
+        deletions,
+    };
+    let line_stats = if !stats_incomplete {
+        DiffLineStats::Complete(totals)
+    } else if has_line_stats {
+        DiffLineStats::Partial(totals)
+    } else {
+        DiffLineStats::Unknown
+    };
+    let mut truncations = Vec::new();
+    if files_truncated {
+        truncations.push(DiffTruncation::Files {
+            limit: limits.max_files,
+        });
+    }
+    if lines_truncated {
+        if omitted_by_page_limit > 0 {
+            truncations.push(DiffTruncation::PageLines {
+                shown: rendered_lines,
+                limit: limits.max_lines,
+                omitted_files: omitted_by_page_limit,
+            });
+        } else {
+            truncations.push(DiffTruncation::SingleFileLines {
+                shown: rendered_lines,
+                limit: limits.max_lines,
+            });
+        }
+    }
+    if omitted_by_file_limit > 0 {
+        truncations.push(DiffTruncation::FileLines {
+            omitted_files: omitted_by_file_limit,
+            limit: limits.max_file_lines,
+        });
+    }
+    if has_too_large {
+        truncations.push(DiffTruncation::FileSize {
+            limit: limits.max_file_bytes,
+        });
+    }
+    if stats_limit_hit {
+        truncations.push(DiffTruncation::StatsSize {
+            limit: limits.max_stats_bytes,
+        });
+    }
+    if lines_shortened {
+        truncations.push(DiffTruncation::LineLength {
+            limit: limits.max_line_chars,
+        });
+    }
+    Ok(CommitDiffView {
+        commit: commit_info,
+        files_changed: files.len(),
+        line_stats,
+        files,
+        truncations,
+    })
+}
+
+fn count_patch_header_lines(patch: &mut Patch<'_>) -> Result<usize, git2::Error> {
+    let mut header_lines = 0;
+    let res = patch.print(&mut |_delta, _hunk, line| {
+        if line.origin() != 'F' {
+            return false;
+        }
+        let text = String::from_utf8_lossy(line.content());
+        header_lines += text.lines().count();
+        true
+    });
+    match res {
+        Ok(()) => Ok(header_lines),
+        Err(err) if err.code() == git2::ErrorCode::User => Ok(header_lines),
+        Err(err) => Err(err),
+    }
+}
+
+fn patch_total_lines(patch: &mut Patch<'_>) -> Result<(usize, usize), git2::Error> {
+    let header_lines = count_patch_header_lines(patch)?;
+    let mut total = header_lines;
+    for hunk_idx in 0..patch.num_hunks() {
+        total += 1 + patch.num_lines_in_hunk(hunk_idx)?;
+    }
+    Ok((header_lines, total))
+}
+
+fn hunk_boundary_budget(
+    patch: &Patch<'_>,
+    header_lines: usize,
+    limit: usize,
+) -> Result<usize, git2::Error> {
+    let mut used = header_lines;
+    let mut full_hunks = 0;
+    for hunk_idx in 0..patch.num_hunks() {
+        let hunk_lines = 1 + patch.num_lines_in_hunk(hunk_idx)?;
+        if used + hunk_lines <= limit {
+            used += hunk_lines;
+            full_hunks += 1;
+        } else {
+            break;
+        }
+    }
+    if full_hunks > 0 { Ok(used) } else { Ok(limit) }
+}
+
+fn collect_patch_lines(
+    patch: &mut Patch<'_>,
+    max_lines: usize,
+    max_line_chars: usize,
+) -> Result<(Vec<PatchLine>, bool), git2::Error> {
+    let mut lines = Vec::new();
+    let mut shortened = false;
+
+    let res = patch.print(&mut |_delta, _hunk, line| {
+        if lines.len() >= max_lines {
+            return false;
+        }
+        let raw = String::from_utf8_lossy(line.content());
+        match line.origin() {
+            'F' => {
+                for header_line in raw.lines() {
+                    if lines.len() >= max_lines {
+                        return false;
+                    }
+                    let (text, cut) = truncate_diff_line(header_line, max_line_chars);
+                    shortened |= cut;
+                    lines.push(PatchLine {
+                        kind: DiffLineKind::Header,
+                        text,
+                    });
+                }
+            }
+            'H' => {
+                let hunk = raw.trim_end_matches(['\r', '\n']);
+                let (text, cut) = truncate_diff_line(hunk, max_line_chars);
+                shortened |= cut;
+                lines.push(PatchLine {
+                    kind: DiffLineKind::Hunk,
+                    text,
+                });
+            }
+            origin @ (' ' | '+' | '-') => {
+                let body = raw.strip_suffix('\n').unwrap_or(&raw);
+                let body = body.strip_suffix('\r').unwrap_or(body);
+                let mut prefixed = String::with_capacity(1 + body.len());
+                prefixed.push(origin);
+                prefixed.push_str(body);
+                let (text, cut) = truncate_diff_line(&prefixed, max_line_chars);
+                shortened |= cut;
+                let kind = match origin {
+                    '+' => DiffLineKind::Add,
+                    '-' => DiffLineKind::Del,
+                    _ => DiffLineKind::Context,
+                };
+                lines.push(PatchLine { kind, text });
+            }
+            '=' | '>' | '<' => {
+                let note = raw.trim_matches(['\r', '\n']);
+                let (text, cut) = truncate_diff_line(note, max_line_chars);
+                shortened |= cut;
+                lines.push(PatchLine {
+                    kind: DiffLineKind::Context,
+                    text,
+                });
+            }
+            _ => {
+                let body = raw.trim_end_matches(['\r', '\n']);
+                if !body.is_empty() {
+                    let (text, cut) = truncate_diff_line(body, max_line_chars);
+                    shortened |= cut;
+                    lines.push(PatchLine {
+                        kind: DiffLineKind::Header,
+                        text,
+                    });
+                }
+            }
+        }
+        lines.len() < max_lines
+    });
+
+    match res {
+        Ok(()) => Ok((lines, shortened)),
+        Err(err) if err.code() == git2::ErrorCode::User => Ok((lines, shortened)),
+        Err(err) => Err(err),
+    }
+}
+
+fn truncate_diff_line(line: &str, max_chars: usize) -> (String, bool) {
+    if line.len() <= max_chars {
         return (line.to_string(), false);
     }
     let mut chars = line.char_indices();
-    if let Some((byte_idx, _)) = chars.nth(DIFF_MAX_LINE_CHARS) {
+    if let Some((byte_idx, _)) = chars.nth(max_chars) {
         let mut out = String::with_capacity(byte_idx + 24);
         out.push_str(&line[..byte_idx]);
         out.push_str(" ... (line truncated)");
@@ -964,5 +1190,348 @@ fn delta_status(status: Delta) -> &'static str {
         Delta::Ignored => "ignored",
         Delta::Untracked => "untracked",
         Delta::Unmodified => "unmodified",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use git2::Signature;
+    use tempfile::TempDir;
+
+    fn make_commit(
+        repo: &Repository,
+        parent: Option<&git2::Commit<'_>>,
+        files: &[(&str, &[u8])],
+    ) -> String {
+        let mut tree = match parent {
+            Some(commit) => repo.treebuilder(Some(&commit.tree().unwrap())).unwrap(),
+            None => repo.treebuilder(None).unwrap(),
+        };
+        for (name, content) in files {
+            let oid = repo.blob(content).unwrap();
+            tree.insert(name, oid, 0o100644).unwrap();
+        }
+        let tree_oid = tree.write().unwrap();
+        let tree_obj = repo.find_tree(tree_oid).unwrap();
+        let sig = Signature::now("Test", "test@example.com").unwrap();
+        let parents: Vec<&git2::Commit<'_>> = parent.into_iter().collect();
+        let oid = repo
+            .commit(None, &sig, &sig, "test commit", &tree_obj, &parents)
+            .unwrap();
+        oid.to_string()
+    }
+
+    fn numbered_lines(prefix: &str, count: usize) -> Vec<u8> {
+        let mut out = String::new();
+        for i in 1..=count {
+            let _ = writeln!(out, "{prefix} line {i}");
+        }
+        out.into_bytes()
+    }
+
+    #[test]
+    fn multi_file_page_budget_stops_at_file_boundary_with_complete_stats() {
+        let dir = TempDir::new().unwrap();
+        let repo = Repository::init_bare(dir.path()).unwrap();
+        let c1 = make_commit(&repo, None, &[]);
+        let parent = repo.find_commit(Oid::from_str(&c1).unwrap()).unwrap();
+        let c2 = make_commit(
+            &repo,
+            Some(&parent),
+            &[
+                ("a.txt", &numbered_lines("a", 5)),
+                ("b.txt", &numbered_lines("b", 5)),
+                ("c.txt", &numbered_lines("c", 5)),
+                ("d.bin", b"\x00\x01\x02\x03binary"),
+            ],
+        );
+
+        // Each 5-line added file has ~11 rendered lines (5 headers + 1 hunk + 5 adds).
+        // With max_lines = 25, a.txt and b.txt fit completely, c.txt is omitted at file boundary,
+        // and d.bin is still detected as binary.
+        let limits = DiffLimits {
+            max_lines: 25,
+            max_file_lines: 20,
+            ..DiffLimits::DEFAULT
+        };
+        let diff = build_commit_diff(&repo, &c2, limits).unwrap();
+
+        assert_eq!(
+            diff.line_stats,
+            DiffLineStats::Complete(LineStats {
+                additions: 15,
+                deletions: 0,
+            })
+        );
+        assert_eq!(diff.files.len(), 4);
+
+        let a = &diff.files[0];
+        let b = &diff.files[1];
+        let c = &diff.files[2];
+        let d = &diff.files[3];
+
+        assert!(!a.patch_lines.is_empty());
+        assert_eq!(a.notice, None);
+        assert!(!b.patch_lines.is_empty());
+        assert_eq!(b.notice, None);
+
+        assert!(c.patch_lines.is_empty());
+        assert_eq!(
+            c.line_stats,
+            Some(LineStats {
+                additions: 5,
+                deletions: 0,
+            })
+        );
+        assert_eq!(c.notice, Some(FileDiffNotice::Omitted));
+
+        assert!(d.patch_lines.is_empty());
+        assert_eq!(d.line_stats, None);
+        assert_eq!(d.notice, Some(FileDiffNotice::Binary));
+
+        assert_eq!(
+            diff.truncations,
+            vec![DiffTruncation::PageLines {
+                shown: a.patch_lines.len() + b.patch_lines.len(),
+                limit: 25,
+                omitted_files: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn large_file_omitted_without_blocking_smaller_files() {
+        let dir = TempDir::new().unwrap();
+        let repo = Repository::init_bare(dir.path()).unwrap();
+        let c1 = make_commit(&repo, None, &[]);
+        let parent = repo.find_commit(Oid::from_str(&c1).unwrap()).unwrap();
+        let c2 = make_commit(
+            &repo,
+            Some(&parent),
+            &[
+                ("Cargo.lock", &numbered_lines("pkg", 30)),
+                ("main.rs", &numbered_lines("fn", 3)),
+            ],
+        );
+
+        let limits = DiffLimits {
+            max_lines: 100,
+            max_file_lines: 20,
+            ..DiffLimits::DEFAULT
+        };
+        let diff = build_commit_diff(&repo, &c2, limits).unwrap();
+
+        assert_eq!(
+            diff.line_stats,
+            DiffLineStats::Complete(LineStats {
+                additions: 33,
+                deletions: 0,
+            })
+        );
+
+        let lock = &diff.files[0];
+        let code = &diff.files[1];
+
+        assert!(lock.patch_lines.is_empty());
+        assert_eq!(
+            lock.line_stats,
+            Some(LineStats {
+                additions: 30,
+                deletions: 0,
+            })
+        );
+        assert!(matches!(
+            lock.notice,
+            Some(FileDiffNotice::TooManyLines { lines, limit: 20 }) if lines > 30
+        ));
+
+        assert!(!code.patch_lines.is_empty());
+        assert_eq!(code.notice, None);
+
+        assert_eq!(
+            diff.truncations,
+            vec![DiffTruncation::FileLines {
+                omitted_files: 1,
+                limit: 20,
+            }]
+        );
+    }
+
+    #[test]
+    fn single_file_commit_truncates_on_hunk_boundary_and_falls_back_for_giant_hunk() {
+        let dir = TempDir::new().unwrap();
+        let repo = Repository::init_bare(dir.path()).unwrap();
+
+        // Two separated hunks in a single file.
+        let mut base: Vec<String> = (1..=40).map(|i| format!("line {i}")).collect();
+        let base_bytes = format!("{}\n", base.join("\n")).into_bytes();
+        base[0] = "line 1 updated".to_string();
+        base[39] = "line 40 updated".to_string();
+        let updated_bytes = format!("{}\n", base.join("\n")).into_bytes();
+
+        let c1 = make_commit(&repo, None, &[("big.txt", &base_bytes)]);
+        let p1 = repo.find_commit(Oid::from_str(&c1).unwrap()).unwrap();
+        let c2 = make_commit(&repo, Some(&p1), &[("big.txt", &updated_bytes)]);
+
+        // 4 headers + 6 lines in hunk 1 = 10 lines; hunk 2 adds 6 more (= 16 total).
+        // With max_lines = 13, truncation must stop cleanly at the end of hunk 1 (10 lines).
+        let limits = DiffLimits {
+            max_lines: 13,
+            max_file_lines: 8,
+            ..DiffLimits::DEFAULT
+        };
+        let diff = build_commit_diff(&repo, &c2, limits).unwrap();
+        assert_eq!(
+            diff.line_stats,
+            DiffLineStats::Complete(LineStats {
+                additions: 2,
+                deletions: 2,
+            })
+        );
+        let file = &diff.files[0];
+        let hunk_count = file
+            .patch_lines
+            .iter()
+            .filter(|l| l.kind == DiffLineKind::Hunk)
+            .count();
+        assert_eq!(hunk_count, 1);
+        assert!(file.patch_lines.len() < 13);
+        assert!(matches!(
+            file.notice,
+            Some(FileDiffNotice::Truncated { shown, total })
+                if shown == file.patch_lines.len() && total > 13
+        ));
+        assert_eq!(
+            diff.truncations,
+            vec![DiffTruncation::SingleFileLines {
+                shown: file.patch_lines.len(),
+                limit: 13,
+            }]
+        );
+
+        // Single giant hunk (brand-new 30-line file) falls back to max_lines.
+        let c3 = make_commit(&repo, None, &[("huge.txt", &numbered_lines("row", 30))]);
+        let diff_giant = build_commit_diff(&repo, &c3, limits).unwrap();
+        assert_eq!(
+            diff_giant.line_stats,
+            DiffLineStats::Complete(LineStats {
+                additions: 30,
+                deletions: 0,
+            })
+        );
+        let giant = &diff_giant.files[0];
+        assert_eq!(giant.patch_lines.len(), 13);
+        assert!(matches!(
+            giant.notice,
+            Some(FileDiffNotice::Truncated { shown: 13, total }) if total > 30
+        ));
+    }
+
+    #[test]
+    fn line_origin_distinguishes_body_lines_from_headers_and_handles_eofnl() {
+        let dir = TempDir::new().unwrap();
+        let repo = Repository::init_bare(dir.path()).unwrap();
+        let c1 = make_commit(&repo, None, &[("notes.txt", b"-- old heading\nkeep")]);
+        let p1 = repo.find_commit(Oid::from_str(&c1).unwrap()).unwrap();
+        let c2 = make_commit(&repo, Some(&p1), &[("notes.txt", b"++ new heading\nkeep")]);
+
+        let diff = build_commit_diff(&repo, &c2, DiffLimits::DEFAULT).unwrap();
+        let lines = &diff.files[0].patch_lines;
+
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.kind == DiffLineKind::Header && l.text.starts_with("--- a/"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.kind == DiffLineKind::Header && l.text.starts_with("+++ b/"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.kind == DiffLineKind::Del && l.text == "--- old heading")
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.kind == DiffLineKind::Add && l.text == "+++ new heading")
+        );
+        assert!(
+            lines.iter().any(
+                |l| l.kind == DiffLineKind::Context && l.text == "\\ No newline at end of file"
+            )
+        );
+    }
+
+    #[test]
+    fn long_lines_and_stats_byte_limit_report_accurately() {
+        let dir = TempDir::new().unwrap();
+        let repo = Repository::init_bare(dir.path()).unwrap();
+        let c1 = make_commit(&repo, None, &[]);
+        let p1 = repo.find_commit(Oid::from_str(&c1).unwrap()).unwrap();
+
+        let long_line = format!("{}\n", "x".repeat(60));
+        let c2 = make_commit(&repo, Some(&p1), &[("long.txt", long_line.as_bytes())]);
+        let diff_long = build_commit_diff(
+            &repo,
+            &c2,
+            DiffLimits {
+                max_line_chars: 20,
+                ..DiffLimits::DEFAULT
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            diff_long.line_stats,
+            DiffLineStats::Complete(LineStats {
+                additions: 1,
+                deletions: 0,
+            })
+        );
+        assert_eq!(
+            diff_long.files[0].notice,
+            Some(FileDiffNotice::LineShortened)
+        );
+        assert_eq!(
+            diff_long.truncations,
+            vec![DiffTruncation::LineLength { limit: 20 }]
+        );
+
+        // Stats byte limit triggers partial stats for remaining files.
+        let c3 = make_commit(
+            &repo,
+            Some(&p1),
+            &[
+                ("a.txt", b"1234567890\n"),
+                ("b.txt", b"12345678901234567890\n"),
+            ],
+        );
+        let diff_bytes = build_commit_diff(
+            &repo,
+            &c3,
+            DiffLimits {
+                max_stats_bytes: 15,
+                ..DiffLimits::DEFAULT
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            diff_bytes.line_stats,
+            DiffLineStats::Partial(LineStats {
+                additions: 1,
+                deletions: 0,
+            })
+        );
+        assert_eq!(
+            diff_bytes.files[1].notice,
+            Some(FileDiffNotice::StatsSize(15))
+        );
+        assert_eq!(
+            diff_bytes.truncations,
+            vec![DiffTruncation::StatsSize { limit: 15 }]
+        );
     }
 }

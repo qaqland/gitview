@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use derive_more::Display;
 
 use crate::error::DomainError;
+use crate::format::human_size;
 
 pub mod git;
 pub mod sqlite;
@@ -210,18 +212,67 @@ pub enum DiffLineStats {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiffTruncation {
-    Files(usize),
-    Lines(usize),
-    FileSize(usize),
-    LineLength(usize),
+pub enum DiffLineKind {
+    Header,
+    Hunk,
+    Add,
+    Del,
+    Context,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchLine {
+    pub kind: DiffLineKind,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Display)]
+pub enum DiffTruncation {
+    #[display("Only the first {limit} files are listed.")]
+    Files { limit: usize },
+    #[display("Showing {shown}/{limit} patch lines ({omitted_files} file(s) omitted).")]
+    PageLines {
+        shown: usize,
+        limit: usize,
+        omitted_files: usize,
+    },
+    #[display("Showing {shown}/{limit} patch lines.")]
+    SingleFileLines { shown: usize, limit: usize },
+    #[display("{omitted_files} large file(s) omitted (over {limit} patch lines).")]
+    FileLines { omitted_files: usize, limit: usize },
+    #[display("Files over {} are not shown.", human_size(*limit as u64))]
+    FileSize { limit: usize },
+    #[display(
+        "Some files were omitted after the {} diff input limit.",
+        human_size(*limit as u64)
+    )]
+    StatsSize { limit: usize },
+    #[display("Lines over {limit} characters are shortened.")]
+    LineLength { limit: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Display)]
 pub enum FileDiffNotice {
+    #[display("Binary file diff is not displayed.")]
     Binary,
+    #[display("File exceeds the {} diff limit.", human_size(*_0 as u64))]
     TooLarge(usize),
-    Incomplete,
+    #[display("Diff omitted ({lines} patch lines; limit {limit}).")]
+    TooManyLines { lines: usize, limit: usize },
+    #[display("Diff omitted ({} diff input limit reached).", human_size(*_0 as u64))]
+    StatsSize(usize),
+    #[display("Diff omitted (page line limit reached).")]
+    Omitted,
+    #[display("Diff truncated ({shown}/{total} patch lines).")]
+    Truncated { shown: usize, total: usize },
+    #[display("Long lines were shortened.")]
+    LineShortened,
+}
+
+impl FileDiffNotice {
+    pub fn offers_download(self) -> bool {
+        !matches!(self, Self::Binary)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -231,7 +282,7 @@ pub struct ChangedFile {
     pub status: String,
     pub line_stats: Option<LineStats>,
     pub is_submodule: bool,
-    pub patch_lines: Vec<String>,
+    pub patch_lines: Vec<PatchLine>,
     pub notice: Option<FileDiffNotice>,
 }
 
@@ -241,7 +292,7 @@ pub struct CommitDiffView {
     pub files_changed: usize,
     pub line_stats: DiffLineStats,
     pub files: Vec<ChangedFile>,
-    pub truncation: Option<DiffTruncation>,
+    pub truncations: Vec<DiffTruncation>,
 }
 
 impl EntryKind {
@@ -255,8 +306,7 @@ impl EntryKind {
 
     pub fn display_size(self, size: Option<u64>) -> String {
         if self == EntryKind::Blob {
-            size.map(crate::format::human_size)
-                .unwrap_or_else(|| "--".to_string())
+            size.map(human_size).unwrap_or_else(|| "--".to_string())
         } else {
             "--".to_string()
         }
