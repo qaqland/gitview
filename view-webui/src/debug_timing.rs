@@ -1,13 +1,19 @@
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::{
     extract::Request,
-    http::{HeaderName, HeaderValue},
+    http::{HeaderName, HeaderValue, Method, StatusCode},
     middleware::Next,
     response::Response,
 };
+
+use crate::error::InternalErrorCause;
+
+const SLOW_REQUEST_THRESHOLD: Duration = Duration::from_millis(500);
+const MAX_LOG_PATH_BYTES: usize = 256;
 
 tokio::task_local! {
     static CONTEXT: TimingContext;
@@ -88,20 +94,20 @@ impl Drop for Timer {
 
 const SERVER_TIMING: HeaderName = HeaderName::from_static("server-timing");
 
-/// Times every request and reports the stages through the standard `Server-Timing`
-/// response header, so browsers show them in DevTools without touching the body.
+/// Times every request, reports stages through `Server-Timing`, and emits
+/// request logs for server errors (`ERROR`), slow requests (`WARN`), and all
+/// requests at `DEBUG`.
 pub(crate) async fn scope_request(request: Request, next: Next) -> Response {
-    CONTEXT
-        .scope(TimingContext::new(), async {
-            let mut response = next.run(request).await;
-            if let Some(timing) = snapshot().map(|snapshot| server_timing(&snapshot))
-                && let Ok(value) = HeaderValue::from_str(&timing)
-            {
-                response.headers_mut().insert(SERVER_TIMING, value);
-            }
-            response
-        })
-        .await
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let context = TimingContext::new();
+    let mut response = CONTEXT.scope(context.clone(), next.run(request)).await;
+    let snapshot = context.snapshot();
+    if let Ok(value) = HeaderValue::from_str(&server_timing(&snapshot)) {
+        response.headers_mut().insert(SERVER_TIMING, value);
+    }
+    log_request(&method, uri.path(), &response, &snapshot);
+    response
 }
 
 pub(crate) fn request_elapsed() -> Option<Duration> {
@@ -127,10 +133,6 @@ where
         Some(context) => CONTEXT.sync_scope(context, f),
         None => f(),
     }
-}
-
-fn snapshot() -> Option<TimingSnapshot> {
-    CONTEXT.try_with(TimingContext::snapshot).ok()
 }
 
 fn server_timing(snapshot: &TimingSnapshot) -> String {
@@ -162,4 +164,72 @@ fn token_char(c: char) -> char {
     } else {
         '_'
     }
+}
+
+fn log_request(method: &Method, raw_path: &str, response: &Response, snapshot: &TimingSnapshot) {
+    let status = response.status();
+    let cause = response
+        .extensions()
+        .get::<InternalErrorCause>()
+        .map(|cause| cause.0.as_str());
+    // 503 is used for repositories still being indexed, not server failures.
+    let error = cause.or_else(|| {
+        (status.is_server_error() && status != StatusCode::SERVICE_UNAVAILABLE)
+            .then_some("internal server error")
+    });
+    let is_slow = snapshot.total >= SLOW_REQUEST_THRESHOLD;
+    if error.is_none() && !is_slow && !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
+
+    let path = truncate_path(raw_path, MAX_LOG_PATH_BYTES);
+    let total_ms = whole_millis(snapshot.total) as u64;
+    let stages = format_stages(&snapshot.stages);
+
+    macro_rules! emit {
+        ($level:ident, $msg:literal) => {
+            tracing::$level!(
+                %method,
+                path = path.as_ref(),
+                status = status.as_u16(),
+                total_ms,
+                stages = stages.as_deref(),
+                error = error.map(tracing::field::debug),
+                $msg
+            );
+        };
+    }
+
+    if error.is_some() {
+        emit!(error, "request failed");
+    } else if is_slow {
+        emit!(warn, "slow request");
+    } else {
+        emit!(debug, "request");
+    }
+}
+
+fn format_stages(stages: &[StageTiming]) -> Option<String> {
+    if stages.is_empty() {
+        return None;
+    }
+    let mut summary = String::new();
+    for stage in stages {
+        if !summary.is_empty() {
+            summary.push(' ');
+        }
+        let _ = write!(summary, "{}={}ms", stage.name, whole_millis(stage.total));
+    }
+    Some(summary)
+}
+
+fn truncate_path(path: &str, max_bytes: usize) -> Cow<'_, str> {
+    if path.len() <= max_bytes {
+        return Cow::Borrowed(path);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !path.is_char_boundary(end) {
+        end -= 1;
+    }
+    Cow::Owned(format!("{}...", &path[..end]))
 }

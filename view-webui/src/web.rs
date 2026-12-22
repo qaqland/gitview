@@ -62,9 +62,10 @@ impl AppState {
             next.database.clone_from(&old.database);
             next.bind.clone_from(&old.bind);
         }
-        self.config.store(Arc::new(next));
-        self.config_generation.fetch_add(1, Ordering::Relaxed);
-        tracing::info!("configuration reloaded");
+        let next = Arc::new(next);
+        self.config.store(Arc::clone(&next));
+        let generation = self.config_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        tracing::info!(config = %next.source, generation, "configuration reloaded");
         self.warn_config_problems().await;
     }
 

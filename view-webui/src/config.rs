@@ -23,11 +23,29 @@ pub struct Cli {
     pub env_database: Option<String>,
 }
 
+/// Where the active settings came from, for startup and reload logs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ConfigSource {
+    #[default]
+    Defaults,
+    File(PathBuf),
+}
+
+impl std::fmt::Display for ConfigSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Defaults => f.write_str("defaults"),
+            Self::File(path) => write!(f, "{}", path.display()),
+        }
+    }
+}
+
 /// Effective settings. `database` and `bind` are fixed at startup; `site` is reloadable.
 #[derive(Clone, Debug, Default)]
 pub struct AppConfig {
     pub database: String,
     pub bind: String,
+    pub source: ConfigSource,
     pub site: SiteConfig,
 }
 
@@ -44,7 +62,7 @@ impl AppConfig {
 
     fn read(cli: &Cli, allow_missing: bool) -> anyhow::Result<Self> {
         let path = cli.config.as_deref().unwrap_or(Path::new("gitview.toml"));
-        let site = SiteConfig::read(path, allow_missing)?;
+        let (site, source) = SiteConfig::read(path, allow_missing)?;
         let server = &site.server;
         let database = cli
             .database
@@ -62,6 +80,7 @@ impl AppConfig {
         Ok(Self {
             database,
             bind,
+            source,
             site,
         })
     }
@@ -191,15 +210,17 @@ impl TryFrom<String> for RefName {
 }
 
 impl SiteConfig {
-    fn read(path: &Path, allow_missing: bool) -> anyhow::Result<Self> {
+    fn read(path: &Path, allow_missing: bool) -> anyhow::Result<(Self, ConfigSource)> {
         let text = match std::fs::read_to_string(path) {
             Err(err) if allow_missing && err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
+                return Ok((Self::default(), ConfigSource::Defaults));
             }
             result => result.with_context(|| format!("cannot read {}", path.display()))?,
         };
         let base = path.parent().unwrap_or(Path::new(""));
-        Self::parse(&text, base).with_context(|| format!("invalid config {}", path.display()))
+        let config = Self::parse(&text, base)
+            .with_context(|| format!("invalid config {}", path.display()))?;
+        Ok((config, ConfigSource::File(path.to_path_buf())))
     }
 
     /// Relative paths in the file are relative to `base`, the file's directory.

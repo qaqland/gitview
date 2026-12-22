@@ -28,6 +28,11 @@ pub enum DomainError {
     Internal(String),
 }
 
+/// Internal error detail carried on the response for request-level logging;
+/// never rendered into user-facing HTML.
+#[derive(Clone, Debug)]
+pub(crate) struct InternalErrorCause(pub(crate) String);
+
 #[derive(Clone, Debug)]
 pub struct AppError {
     pub status: StatusCode,
@@ -38,6 +43,7 @@ pub struct AppError {
     rev_resolved: bool,
     /// Registered, but the first sync has not published yet.
     pub indexing: bool,
+    internal_error: Option<String>,
 }
 
 impl AppError {
@@ -53,6 +59,7 @@ impl AppError {
             path: None,
             rev_resolved: false,
             indexing: false,
+            internal_error: None,
         }
     }
 
@@ -74,7 +81,6 @@ impl AppError {
     }
 
     pub fn internal(message: impl std::fmt::Display) -> Self {
-        tracing::error!(error = %message, "internal request error");
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: "internal server error".to_string(),
@@ -83,6 +89,7 @@ impl AppError {
             path: None,
             rev_resolved: false,
             indexing: false,
+            internal_error: Some(message.to_string()),
         }
     }
 
@@ -94,11 +101,10 @@ impl AppError {
             | DomainError::AmbiguousHash => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        let message = if status == StatusCode::INTERNAL_SERVER_ERROR {
-            tracing::error!(error = %err, "internal domain error");
-            "internal server error".to_string()
+        let (message, internal_error) = if status == StatusCode::INTERNAL_SERVER_ERROR {
+            ("internal server error".to_string(), Some(err.to_string()))
         } else {
-            err.to_string()
+            (err.to_string(), None)
         };
         Self {
             status,
@@ -108,6 +114,7 @@ impl AppError {
             path: None,
             rev_resolved: false,
             indexing: false,
+            internal_error,
         }
     }
 
@@ -138,6 +145,11 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = self.status;
         let html = crate::page::render_error(&self);
-        (status, [("content-type", "text/html; charset=utf-8")], html).into_response()
+        let mut response =
+            (status, [("content-type", "text/html; charset=utf-8")], html).into_response();
+        if let Some(error) = self.internal_error {
+            response.extensions_mut().insert(InternalErrorCause(error));
+        }
+        response
     }
 }

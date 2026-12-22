@@ -1,17 +1,19 @@
-use std::{env, net::SocketAddr, path::PathBuf};
+use std::{env, net::SocketAddr, path::PathBuf, time::Instant};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use axum::{ServiceExt, extract::Request};
 use getopts::Options;
 use tokio::net::TcpListener;
 use tower_http::normalize_path::NormalizePath;
-use tracing_subscriber::{EnvFilter, filter::LevelFilter};
+use tracing_subscriber::EnvFilter;
 
 use app::config::{AppConfig, Cli};
 use app::data::{GitRepository, SqliteRepository};
 use app::web::{AppState, router};
 
 const USAGE: &str = "Usage: view-webui [-c CONFIG] [-t DB] [-b ADDR]";
+// Keep third-party crates at WARN while showing this service's lifecycle logs.
+const DEFAULT_LOG_FILTER: &str = "warn,app=info,view_webui=info";
 
 /// `None` when `-h` or `-v` already answered.
 fn parse_args() -> Result<Option<Cli>> {
@@ -53,21 +55,29 @@ fn parse_args() -> Result<Option<Cli>> {
     }))
 }
 
+fn log_filter() -> EnvFilter {
+    match env::var(EnvFilter::DEFAULT_ENV) {
+        Ok(value) if !value.trim().is_empty() => EnvFilter::builder().parse_lossy(value),
+        _ => EnvFilter::new(DEFAULT_LOG_FILTER),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(
-            // Configuration problems are warnings; show them without RUST_LOG.
-            EnvFilter::builder()
-                .with_default_directive(LevelFilter::WARN.into())
-                .from_env_lossy(),
-        )
+        .with_env_filter(log_filter())
         .init();
 
     let Some(cli) = parse_args()? else {
         return Ok(());
     };
     let config = AppConfig::load(&cli)?;
+    tracing::info!(
+        version = app::VERSION,
+        config = %config.source,
+        database = %config.database,
+        "starting"
+    );
 
     let repo_port = SqliteRepository::new(&config.database)?;
     let git_port = GitRepository::new();
@@ -76,17 +86,24 @@ async fn main() -> Result<()> {
     state.warn_config_problems().await;
     // Initialize syntax/theme OnceLocks before accepting requests so the first
     // request never pays cold-start latency or blocks an async worker.
+    let warmup_started = Instant::now();
     app::highlight::warmup();
+    tracing::debug!(
+        elapsed_ms = warmup_started.elapsed().as_millis() as u64,
+        "syntax highlighting warmed up"
+    );
     #[cfg(unix)]
     reload_on_hangup(state.clone(), cli)?;
 
     let listener = TcpListener::bind(bind).await?;
+    let bind = listener.local_addr().unwrap_or(bind);
     tracing::info!(%bind, "listening");
     // Outside the router: trimming must happen before route matching.
     let app = NormalizePath::trim_trailing_slash(router(state));
     axum::serve(listener, ServiceExt::<Request>::into_make_service(app))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    tracing::info!("shutdown complete");
     Ok(())
 }
 
@@ -121,9 +138,9 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
 
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
-    tracing::info!("signal received, starting graceful shutdown");
+    let signal = tokio::select! {
+        _ = ctrl_c => "SIGINT",
+        _ = terminate => "SIGTERM",
+    };
+    tracing::info!(signal, "signal received, starting graceful shutdown");
 }
