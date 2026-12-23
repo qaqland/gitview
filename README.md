@@ -8,6 +8,7 @@ Blazing fast, read-only Git web interface powered by SQLite and Rust.
 
 Try it at <https://view.qaq.land>. The live instance is much slower than its
 benchmark numbers: slow disk, AI crawlers, and an unoptimized `view-webui`.
+See [`COMPARISON.md`](COMPARISON.md) for how GitView compares with cgit.
 
 > [!NOTE]
 > `view-index` is essentially complete; `view-query` and `view-webui` are still
