@@ -9,9 +9,6 @@ __pycache__/
 *.db.tmp
 *.db.lock
 
-# Local web UI configuration
-gitview.toml
-
 # Test tools' output
 /view-utils/build/
 

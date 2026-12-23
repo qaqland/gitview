@@ -11,9 +11,9 @@ Point the server at an existing index:
 view-webui -t /path/to/view.db
 ```
 
-Then open <http://127.0.0.1:3000>. Run `view-webui -h` for command-line
-options. No configuration file is required; see
-[gitview.example.toml](gitview.example.toml) to customize the site.
+Then open <http://127.0.0.1:3000>. No configuration file is required; see
+[`../dogfooding/`](../dogfooding/) for the dogfooding example used at
+<https://view.qaq.land>, with every supported option documented inline.
 
 ## Diff limits
 
