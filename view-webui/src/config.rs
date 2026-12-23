@@ -93,6 +93,8 @@ pub struct SiteConfig {
     site: SiteTable,
     defaults: DefaultsTable,
     repos: BTreeMap<String, RepoTable>,
+    #[serde(skip)]
+    head_include_html: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -108,6 +110,7 @@ struct SiteTable {
     title: Option<String>,
     description: String,
     readme: Option<PathBuf>,
+    head_include: Option<PathBuf>,
     links: Vec<Link>,
     highlight_size_limit: Option<KibiBytes>,
 }
@@ -221,8 +224,15 @@ impl SiteConfig {
             result => result.with_context(|| format!("cannot read {}", path.display()))?,
         };
         let base = path.parent().unwrap_or(Path::new(""));
-        let config = Self::parse(&text, base)
+        let mut config = Self::parse(&text, base)
             .with_context(|| format!("invalid config {}", path.display()))?;
+        if let Some(include) = config.site.head_include.as_deref() {
+            let html = std::fs::read_to_string(include)
+                .with_context(|| format!("cannot read {}", include.display()))?;
+            if !html.trim().is_empty() {
+                config.head_include_html = html.trim_matches(['\r', '\n']).to_string();
+            }
+        }
         Ok((config, ConfigSource::File(path.to_path_buf())))
     }
 
@@ -240,6 +250,9 @@ impl SiteConfig {
         if let Some(readme) = &mut config.site.readme {
             *readme = base.join(&*readme);
         }
+        if let Some(head_include) = &mut config.site.head_include {
+            *head_include = base.join(&*head_include);
+        }
         Ok(config)
     }
 
@@ -254,6 +267,11 @@ impl SiteConfig {
     /// Local Markdown file shown below the repository list; re-read per request.
     pub(crate) fn readme(&self) -> Option<&Path> {
         self.site.readme.as_deref()
+    }
+
+    /// Raw HTML injected before `</head>` on every page; loaded at startup and reload.
+    pub(crate) fn head_include(&self) -> &str {
+        &self.head_include_html
     }
 
     pub(crate) fn links(&self) -> &[Link] {

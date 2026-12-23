@@ -277,6 +277,7 @@ pub struct RepoContext {
 struct Layout {
     title: String,
     site_title: String,
+    head_include: String,
     header: PageHeader,
 }
 
@@ -347,6 +348,7 @@ impl Layout {
         Self {
             title,
             site_title: site_title.to_string(),
+            head_include: config.site.head_include().to_string(),
             header,
         }
     }

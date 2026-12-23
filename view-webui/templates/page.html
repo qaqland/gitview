@@ -6,6 +6,9 @@
   <title>{{ layout.title }}</title>
   <link rel="stylesheet" href="/static/view.css?v={{ layout.version() }}">
   <link rel="help" type="text/plain" href="/llms.txt?v={{ layout.version() }}">
+  {%- if !layout.head_include.is_empty() %}
+{{ layout.head_include|safe }}
+  {%- endif %}
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
