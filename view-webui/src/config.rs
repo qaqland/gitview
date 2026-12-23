@@ -91,7 +91,6 @@ impl AppConfig {
 pub struct SiteConfig {
     server: ServerTable,
     site: SiteTable,
-    defaults: DefaultsTable,
     repos: BTreeMap<String, RepoTable>,
     #[serde(skip)]
     head_include_html: String,
@@ -159,17 +158,9 @@ fn link_url<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error>
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-struct DefaultsTable {
-    description: Option<String>,
-    hide: Option<bool>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct RepoTable {
     description: Option<String>,
     default_ref: Option<RefName>,
-    hide: Option<bool>,
     links: Vec<Link>,
 }
 
@@ -297,7 +288,6 @@ impl SiteConfig {
             .get(repo)
             .and_then(|table| table.description.clone())
             .or_else(own)
-            .or_else(|| self.defaults.description.clone())
             .unwrap_or_default()
     }
 
@@ -306,15 +296,6 @@ impl SiteConfig {
     pub fn default_ref(&self, repo: &str) -> Option<&str> {
         let name = self.repos.get(repo)?.default_ref.as_ref()?;
         Some(&name.0)
-    }
-
-    /// Hidden repositories are only left out of the list, not blocked.
-    pub fn hide(&self, repo: &str) -> bool {
-        self.repos
-            .get(repo)
-            .and_then(|table| table.hide)
-            .or(self.defaults.hide)
-            .unwrap_or(false)
     }
 
     pub(crate) fn repo_links(&self, repo: &str) -> &[Link] {
@@ -377,7 +358,6 @@ mod tests {
         assert_eq!(site.highlight_size_limit(), 64 * 1024);
         assert_eq!(site.description("x", || None), "");
         assert_eq!(site.default_ref("x"), None);
-        assert!(!site.hide("x"));
         assert!(site.links().is_empty());
         assert!(site.repo_links("x").is_empty());
     }
@@ -430,9 +410,6 @@ mod tests {
         for text in [
             "[site]\ntitel = \"x\"",
             "[site]\ntitle = 1",
-            "[defaults]\ndefault-ref = \"main\"",
-            "[defaults]\nhomepage = \"https://example.org\"",
-            "[defaults]\nclone-url = \"https://example.org/{name}.git\"",
             "[repos.\"x\"]\nhomepage = \"https://example.org\"",
             "[repos.\"x\"]\nclone-url = \"https://example.org/x.git\"",
             "[[repos.\"x\".links]]\nurl = \"javascript:alert(1)\"\nlabel = \"x\"",
@@ -450,7 +427,7 @@ mod tests {
             assert!(error.contains("line 2"), "{text}: {error}");
         }
         // An unquoted dot nests tables instead of naming "foo.bar".
-        parse_error("[repos.foo.bar]\nhide = true");
+        parse_error("[repos.foo.bar]\ndescription = \"x\"");
     }
 
     #[test]
@@ -486,8 +463,6 @@ mod tests {
         let own = || Some("own".to_string());
         let config = parse(
             r#"
-            [defaults]
-            description = "default"
             [repos."x"]
             description = "repo"
             [repos."blank"]
@@ -497,7 +472,7 @@ mod tests {
         assert_eq!(config.description("x", own), "repo");
         assert_eq!(config.description("blank", own), "");
         assert_eq!(config.description("y", own), "own");
-        assert_eq!(config.description("y", || None), "default");
+        assert_eq!(config.description("y", || None), "");
     }
 
     #[test]
@@ -516,16 +491,6 @@ mod tests {
         assert_eq!(config.default_ref("full"), Some("refs/heads/main"));
         assert_eq!(config.default_ref("tag"), Some("refs/tags/v1.0"));
         assert_eq!(config.default_ref("other"), None);
-    }
-
-    #[test]
-    fn hide_works_both_ways() {
-        let config = parse("[repos.\"x\"]\nhide = true");
-        assert!(config.hide("x"));
-        assert!(!config.hide("y"));
-        let config = parse("[defaults]\nhide = true\n[repos.\"x\"]\nhide = false");
-        assert!(!config.hide("x"));
-        assert!(config.hide("y"));
     }
 
     #[test]

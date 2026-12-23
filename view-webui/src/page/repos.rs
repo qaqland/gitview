@@ -90,14 +90,9 @@ pub async fn load<R: RepositoryPort>(
         .list_repositories_with_head_time(preferred)
         .await?;
 
-    let visible: Vec<_> = repos
-        .into_iter()
-        .filter(|(repo, _)| !site.hide(&repo.name))
-        .collect();
-
     // Read repo description files off the async worker thread, only for repos
     // without an explicit per-repo description in config.
-    let need_fs: Vec<(usize, String)> = visible
+    let need_fs: Vec<(usize, String)> = repos
         .iter()
         .enumerate()
         .filter(|(_, (repo, _))| !site.has_explicit_description(&repo.name))
@@ -117,8 +112,8 @@ pub async fn load<R: RepositoryPort>(
     };
 
     let mut desc_map: BTreeMap<usize, Option<String>> = fs_descriptions.into_iter().collect();
-    let mut rows = Vec::with_capacity(visible.len());
-    for (idx, (repo, updated)) in visible.into_iter().enumerate() {
+    let mut rows = Vec::with_capacity(repos.len());
+    for (idx, (repo, updated)) in repos.into_iter().enumerate() {
         let own = desc_map.remove(&idx).flatten();
         let description = site.description(&repo.name, || own);
         rows.push(RepoListRow {

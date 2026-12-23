@@ -78,19 +78,6 @@ async fn unpublished_repo_is_unavailable_until_publication() {
 }
 
 #[tokio::test]
-async fn hide_only_affects_the_list() {
-    let site = Site::new("[repos.paths]\nhide = true");
-    let config = site.state.config.load_full();
-    assert!(!config.site.hide("linear") && config.site.hide("paths"));
-    html(&site.app, "/paths/-/tree/main", StatusCode::OK).await;
-
-    site.reload("[defaults]\nhide = true\n[repos.paths]\nhide = false")
-        .await;
-    let config = site.state.config.load_full();
-    assert!(config.site.hide("linear") && !config.site.hide("paths"));
-}
-
-#[tokio::test]
 async fn default_ref_branch_tag_and_fallback() {
     let site = Site::new("[repos.refs]\ndefault-ref = \"branch-00001\"");
     redirect(&site.app, "/refs", "/refs/-/tree/branch-00001").await;
