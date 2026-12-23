@@ -5,7 +5,6 @@ use std::sync::Arc;
 use anyhow::Context;
 use axum::{
     extract::{Request, State},
-    http::{HeaderValue, header},
     middleware::Next,
     response::Response,
 };
@@ -110,7 +109,6 @@ struct SiteTable {
     description: String,
     readme: Option<PathBuf>,
     links: Vec<Link>,
-    csp: bool,
     highlight_size_limit: Option<KibiBytes>,
 }
 
@@ -168,7 +166,6 @@ struct DefaultsTable {
 struct RepoTable {
     description: Option<String>,
     default_ref: Option<RefName>,
-    csp: Option<bool>,
     hide: Option<bool>,
     links: Vec<Link>,
 }
@@ -263,12 +260,6 @@ impl SiteConfig {
         &self.site.links
     }
 
-    fn csp(&self, repo: Option<&str>) -> bool {
-        repo.and_then(|name| self.repos.get(name))
-            .and_then(|table| table.csp)
-            .unwrap_or(self.site.csp)
-    }
-
     /// In bytes. 0 disables highlighting, negative always highlights.
     pub fn highlight_size_limit(&self) -> i64 {
         self.site
@@ -331,23 +322,7 @@ pub(crate) async fn scope_request(
     next: Next,
 ) -> Response {
     let config = state.config.load_full();
-    let repo = crate::url::repo_from_path(request.uri().path());
-    let csp = config.site.csp(repo.as_deref());
-    let mut response = CURRENT.scope(config, next.run(request)).await;
-    if csp
-        && response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .is_some_and(|value| value.as_bytes().starts_with(b"text/html"))
-    {
-        response.headers_mut().insert(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(
-                "script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
-            ),
-        );
-    }
-    response
+    CURRENT.scope(config, next.run(request)).await
 }
 
 /// The request's snapshot, or the built-in defaults outside a request.
