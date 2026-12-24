@@ -5,6 +5,7 @@
 #include <math.h>
 #include <sqlite3.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/file.h>
@@ -21,7 +22,6 @@
 #include "hex.h"
 #include "object.h"
 #include "path.h"
-#include "progress.h"
 #include "refs.h"
 #include "repository.h"
 #include "setup.h"
@@ -35,7 +35,10 @@
 #error "GITVIEW_VERSION is not defined; build with Meson"
 #endif
 
+#define PRINTF_FMT(fmt, args) __attribute__((format(printf, fmt, args)))
+
 static bool show_progress = false;
+static bool progress_active = false;
 
 static double
 seconds(uint64_t ns)
@@ -48,21 +51,45 @@ seconds(uint64_t ns)
 //	 started   : 2026-12-10 15:19:40 +0800
 //	 name      : git
 //	 path      : .../benchmarks/git.git
-//	 refs      : 1027, done, 0.02s.
-//	 walk      : 86479, done, 9.82s.
-//	 bf.load   : 86479, done, 0.06s.
-//	 bf.depths : 100% (86479/86479), done, 1.77s.
-//	 bf.list   : 8168, done, 0.05s.
-//	 bf.paths  : 100% (8168/8168), done, 1.30s.
-//	 publish   : done, 0.00s.
-//	 indexed   : 86479 new commits, 8168 paths backfilled, 1027 refs
+//	 refs      : 12 branches, 1015 tags, 0.02s
+//	 walk      : 86479 new commits, 9.82s
+//	 bf.load   : 86479 commits, 0.06s
+//	 bf.depths : 86479 depths updated, 1.77s
+//	 bf.list   : 8168 paths, 0.05s
+//	 bf.paths  : 412340 changes updated, 1.30s
+//	 publish   : 1027 refs, 0.00s
 //	 database  : 45.8M (+45.7M), 205.2M written
 //	 usage     : sync 13.05s, cpu 12.86s, off-cpu 0.19s, peak 462.4M
 #define LABEL_WIDTH 10
 #define LABEL_FORMAT " %-*.*s"
 #define LABEL_ARGS(label) LABEL_WIDTH, (LABEL_WIDTH - 1), (label)
 
-__attribute__((format(printf, 2, 3))) static void
+static void
+clear_progress_line(void)
+{
+	if (progress_active) {
+		fputs("\r\033[K", stderr);
+		progress_active = false;
+	}
+}
+
+static void
+emit_line(const char *label, const char *value)
+{
+	const char *eol = progress_active ? "\033[K\n" : "\n";
+	fprintf(stderr, LABEL_FORMAT ": %s%s", LABEL_ARGS(label), value, eol);
+	progress_active = false;
+}
+
+static void
+emit_progress(const char *label, const char *value)
+{
+	fprintf(stderr, LABEL_FORMAT ": %s\033[K\r", LABEL_ARGS(label), value);
+	progress_active = true;
+}
+
+PRINTF_FMT(2, 3)
+static void
 print_field(const char *label, const char *fmt, ...)
 {
 	struct strbuf value = STRBUF_INIT;
@@ -70,16 +97,171 @@ print_field(const char *label, const char *fmt, ...)
 	va_start(ap, fmt);
 	strbuf_vaddf(&value, fmt, ap);
 	va_end(ap);
-	fprintf(stderr, LABEL_FORMAT ": %s\n", LABEL_ARGS(label), value.buf);
+	emit_line(label, value.buf);
 	strbuf_release(&value);
 }
 
-#define err(FMT, ...)                                                          \
-	do {                                                                   \
-		fprintf(stderr,                                                \
-			"error: " FMT "\n" __VA_OPT__(, ) __VA_ARGS__);        \
-		exit(EXIT_FAILURE);                                            \
-	} while (0)
+// Clear the progress line before libgit prints a diagnostic.
+static report_fn git_warning;
+static report_fn git_error;
+
+static void
+report_warning(const char *fmt, va_list ap)
+{
+	clear_progress_line();
+	git_warning(fmt, ap);
+}
+
+static void
+report_error(const char *fmt, va_list ap)
+{
+	clear_progress_line();
+	git_error(fmt, ap);
+}
+
+NORETURN
+static void
+report_die(const char *fmt, va_list ap)
+{
+	clear_progress_line();
+	get_die_message_routine()(fmt, ap);
+	exit(128);
+}
+
+NORETURN
+PRINTF_FMT(1, 2)
+static void
+err(const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	report_error(fmt, ap);
+	va_end(ap);
+	exit(EXIT_FAILURE);
+}
+
+#define PROGRESS_INTERVAL_NS (200 * 1000 * 1000ULL)
+
+// One step of a run, updated in place on a TTY and finalized as one line.
+struct phase {
+	const char *label;
+	const char *unit; // singular, NULL: no counter
+	uint64_t total;	  // 0: no percentage
+	uint64_t count;
+	uint64_t wall_start;
+	uint64_t last_draw;
+	struct strbuf result;
+};
+
+static void
+add_unit(struct strbuf *buf, uint64_t n, const char *unit)
+{
+	strbuf_addch(buf, ' ');
+	strbuf_addstr(buf, unit);
+	if (n != 1)
+		strbuf_addstr(buf, ends_with(unit, "ch") ? "es" : "s");
+}
+
+// "1 commit", "2 branches", or just "3" as in "3 deleted".
+static void
+add_count(struct strbuf *buf, uint64_t count, const char *unit)
+{
+	strbuf_addf(buf, "%" PRIu64, count);
+	if (unit)
+		add_unit(buf, count, unit);
+}
+
+// Skip in-place redraws when backgrounded so we do not garble the shell.
+static bool
+is_foreground_stderr(void)
+{
+	pid_t tpgrp = tcgetpgrp(STDERR_FILENO);
+	return tpgrp < 0 || tpgrp == getpgid(0);
+}
+
+static void
+phase_draw(struct phase *p, uint64_t now)
+{
+	p->last_draw = now;
+	if (!is_foreground_stderr())
+		return;
+
+	struct strbuf buf = STRBUF_INIT;
+	if (p->total) {
+		// " 25% (1/4) paths": the unit describes the total.
+		unsigned pct = p->count * 100 / p->total;
+		strbuf_addf(&buf, "%3u%% (%" PRIu64 "/%" PRIu64 ")", pct,
+			    p->count, p->total);
+		add_unit(&buf, p->total, p->unit);
+	} else {
+		add_count(&buf, p->count, p->unit);
+	}
+	emit_progress(p->label, buf.buf);
+	strbuf_release(&buf);
+}
+
+static void
+phase_begin(struct phase *p, const char *label, const char *unit,
+	    uint64_t total)
+{
+	*p = (struct phase){
+	    .label = label,
+	    .unit = unit,
+	    .total = total,
+	    .wall_start = getnanotime(),
+	    .result = STRBUF_INIT,
+	};
+	if (show_progress && unit)
+		phase_draw(p, p->wall_start);
+}
+
+static void
+phase_message(const struct phase *p, const char *msg)
+{
+	if (!show_progress)
+		emit_line(p->label, msg);
+	else if (is_foreground_stderr())
+		emit_progress(p->label, msg);
+}
+
+static void
+phase_update(struct phase *p, uint64_t count)
+{
+	p->count = count;
+	if (!show_progress || !p->unit)
+		return;
+	uint64_t now = getnanotime();
+	if (now - p->last_draw < PROGRESS_INTERVAL_NS)
+		return;
+	phase_draw(p, now);
+}
+
+// Report work done when it differs from the progress counter.
+static void
+phase_result(struct phase *p, uint64_t count, const char *unit)
+{
+	if (p->result.len)
+		strbuf_addstr(&p->result, ", ");
+	add_count(&p->result, count, unit);
+}
+
+static void
+phase_end(struct phase *p, const char *action)
+{
+	struct strbuf *result = &p->result;
+	if (!result->len && p->unit)
+		phase_result(p, p->count, p->unit);
+	if (action) {
+		if (result->len)
+			strbuf_addch(result, ' ');
+		strbuf_addstr(result, action);
+	}
+	if (result->len)
+		strbuf_addstr(result, ", ");
+	strbuf_addf(result, "%.2fs", seconds(getnanotime() - p->wall_start));
+	emit_line(p->label, result->buf);
+	strbuf_release(result);
+}
 
 static off_t
 file_size(const char *path)
@@ -128,65 +310,6 @@ add_size(struct strbuf *sb, double bytes, bool show_sign)
 	int precision = i == 0 ? 0 : 1;
 	strbuf_addf(sb, show_sign ? "%+.*f%c" : "%.*f%c", precision, value,
 		    units[i]);
-}
-
-// One step of a run, printed as one line when it ends.
-struct phase {
-	char title[1 + LABEL_WIDTH + 1]; // indent + padded label + NUL
-	bool counted;
-	struct progress *progress;
-	uint64_t total; // 0: no percentage
-	uint64_t count;
-	uint64_t wall_start;
-};
-
-static void
-phase_begin(struct phase *p, const char *name, bool counted, uint64_t total)
-{
-	memset(p, 0, sizeof(*p));
-	p->counted = counted;
-	p->total = total;
-	snprintf(p->title, sizeof(p->title), LABEL_FORMAT, LABEL_ARGS(name));
-
-	if (show_progress && counted) {
-		p->progress = start_progress(the_repository, p->title, total);
-		display_progress(p->progress, 0);
-	}
-
-	p->wall_start = getnanotime();
-}
-
-static void
-phase_update(struct phase *p, uint64_t count)
-{
-	p->count = count;
-	display_progress(p->progress, count);
-}
-
-static void
-phase_end(struct phase *p)
-{
-	char done[64];
-	snprintf(done, sizeof(done), "done, %.2fs",
-		 seconds(getnanotime() - p->wall_start));
-	if (p->progress) {
-		stop_progress_msg(&p->progress, done);
-		return;
-	}
-
-	fprintf(stderr, "%s: ", p->title);
-
-	// 100% (8168/8168), done, 1.19s.
-	if (p->counted && p->total)
-		fprintf(stderr, "%3u%% (%" PRIu64 "/%" PRIu64 "), ",
-			(unsigned)(p->count * 100 / p->total), p->count,
-			p->total);
-	// 86479, done, 9.71s.
-	else if (p->counted)
-		fprintf(stderr, "%" PRIu64 ", ", p->count);
-
-	// done, 0.00s. (no counters)
-	fprintf(stderr, "%s.\n", done);
 }
 
 char *
@@ -704,8 +827,7 @@ db_checkpoint(void)
 	int rc = sqlite3_wal_checkpoint_v2(
 	    conn, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
 	if (rc != SQLITE_OK && rc != SQLITE_BUSY)
-		fprintf(stderr, "warning: WAL checkpoint failed: %s\n",
-			sqlite3_errmsg(conn));
+		warning("WAL checkpoint failed: %s", sqlite3_errmsg(conn));
 }
 
 static void
@@ -789,12 +911,11 @@ lock_database(const char *database)
 		if (errno != EWOULDBLOCK)
 			err("cannot lock '%s': %s", path.buf, strerror(errno));
 		struct phase phase;
-		phase_begin(&phase, "lock", false, 0);
-		fprintf(stderr, "waiting for another view-index (%s)\n",
-			path.buf);
+		phase_begin(&phase, "lock", NULL, 0);
+		phase_message(&phase, "waiting for another writer");
 		if (flock(lock_fd, LOCK_EX) < 0)
 			err("cannot lock '%s': %s", path.buf, strerror(errno));
-		phase_end(&phase);
+		phase_end(&phase, "waited");
 	}
 	strbuf_release(&path);
 }
@@ -1265,7 +1386,7 @@ static void
 collect_refs(struct ref_snapshot *snapshot)
 {
 	struct phase phase;
-	phase_begin(&phase, "refs", true, 0);
+	phase_begin(&phase, "refs", "ref", 0);
 	struct ref_store *refs = get_main_ref_store(the_repository);
 	struct refs_for_each_ref_options opts = {0};
 	struct ref_collection collection = {
@@ -1277,13 +1398,17 @@ collect_refs(struct ref_snapshot *snapshot)
 	collection.type = REF_BRANCH;
 	if (refs_for_each_ref_ext(refs, collect_ref, &collection, &opts))
 		err("failed to collect branches");
+	size_t branches = snapshot->nr;
 
 	opts.prefix = "refs/tags/";
 	collection.type = REF_TAG;
 	if (refs_for_each_ref_ext(refs, collect_ref, &collection, &opts))
 		err("failed to collect tags");
+	size_t tags = snapshot->nr - branches;
 
-	phase_end(&phase);
+	phase_result(&phase, branches, "branch");
+	phase_result(&phase, tags, "tag");
+	phase_end(&phase, NULL);
 }
 
 static void
@@ -1321,9 +1446,9 @@ upsert_ref(const struct ref_entry *ref)
 		    sqlite3_errmsg(conn));
 }
 
-static void
+static uint64_t
 publish_refs(const struct ref_snapshot *snapshot, int64_t published_commit_id,
-	     time_t synced_at)
+	     time_t synced_at, struct phase *phase)
 {
 	db_batch_flush();
 	db_exec("BEGIN IMMEDIATE");
@@ -1335,14 +1460,17 @@ publish_refs(const struct ref_snapshot *snapshot, int64_t published_commit_id,
 		err("failed to mark refs dirty: %s", sqlite3_errmsg(conn));
 
 	// Upsert clears is_dirty for each live ref.
-	for (size_t i = 0; i < snapshot->nr; i++)
+	for (size_t i = 0; i < snapshot->nr; i++) {
 		upsert_ref(&snapshot->items[i]);
+		phase_update(phase, i + 1);
+	}
 
 	stmt = stmts[STMT_DELETE_DIRTY_REFS];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, repository_id);
 	if (sqlite3_step(stmt) != SQLITE_DONE)
 		err("failed to delete dirty refs: %s", sqlite3_errmsg(conn));
+	uint64_t deleted = sqlite3_changes64(conn);
 
 	stmt = stmts[STMT_UPDATE_PUBLISHED];
 	sqlite3_reset(stmt);
@@ -1355,35 +1483,53 @@ publish_refs(const struct ref_snapshot *snapshot, int64_t published_commit_id,
 	test_phase(TEST_PUBLISH);
 
 	db_exec("COMMIT");
+	return deleted;
+}
+
+static uint64_t
+discard_rows(int statement, int64_t published_commit_id)
+{
+	sqlite3_stmt *stmt = stmts[statement];
+	sqlite3_reset(stmt);
+	sqlite3_bind_int64(stmt, 1, repository_id);
+	sqlite3_bind_int64(stmt, 2, published_commit_id);
+	if (sqlite3_step(stmt) != SQLITE_DONE)
+		err("failed to discard unpublished rows: %s",
+		    sqlite3_errmsg(conn));
+	return sqlite3_changes64(conn);
 }
 
 static void
 discard_unpublished(int64_t published_commit_id)
 {
-	static const int discard[] = {
-	    STMT_DISCARD_ANCESTORS,
-	    STMT_DISCARD_CHANGES,
-	    STMT_DISCARD_COMMITS, // last: the others select from it
-	};
+	struct phase phase;
+	phase_begin(&phase, "discard", "row", 0);
 
-	uint64_t discarded = 0;
-	uint64_t start = getnanotime();
 	db_exec("BEGIN IMMEDIATE");
-	for (size_t i = 0; i < ARRAY_SIZE(discard); i++) {
-		sqlite3_stmt *stmt = stmts[discard[i]];
-		sqlite3_reset(stmt);
-		sqlite3_bind_int64(stmt, 1, repository_id);
-		sqlite3_bind_int64(stmt, 2, published_commit_id);
-		if (sqlite3_step(stmt) != SQLITE_DONE)
-			err("failed to discard unpublished rows: %s",
-			    sqlite3_errmsg(conn));
-		discarded += sqlite3_changes64(conn);
-	}
+
+	// Delete commits last: the other queries depend on them.
+	uint64_t ancestors =
+	    discard_rows(STMT_DISCARD_ANCESTORS, published_commit_id);
+	phase_update(&phase, ancestors);
+
+	uint64_t changes =
+	    discard_rows(STMT_DISCARD_CHANGES, published_commit_id);
+	phase_update(&phase, ancestors + changes);
+
+	uint64_t commits =
+	    discard_rows(STMT_DISCARD_COMMITS, published_commit_id);
+	phase_update(&phase, ancestors + changes + commits);
+
 	db_exec("COMMIT");
-	// Report recovery only when there was something to discard.
-	if (discarded)
-		print_field("discard", "%" PRIu64 ", done, %.2fs.", discarded,
-			    seconds(getnanotime() - start));
+
+	if (!phase.count) {
+		clear_progress_line();
+		return;
+	}
+	phase_result(&phase, commits, "commit");
+	phase_result(&phase, changes, "change");
+	phase_result(&phase, ancestors, "ancestor");
+	phase_end(&phase, NULL);
 }
 
 struct idmap {
@@ -1488,10 +1634,11 @@ update_first_depth(int64_t commit_id, uint32_t depth)
 		err("failed to update first_depth: %s", sqlite3_errmsg(conn));
 }
 
-static void
+static uint64_t
 backfill_first_depths(struct backfill_index *idx, struct phase *phase)
 {
 	struct local_index_stack trail = {0};
+	uint64_t updated = 0;
 
 	for (uint32_t i = 0; i < idx->num_commits; i++) {
 		phase_update(phase, i);
@@ -1522,6 +1669,7 @@ backfill_first_depths(struct backfill_index *idx, struct phase *phase)
 			db_batch_begin();
 			update_first_depth(idx->commit_ids[v], depth);
 			db_batch_check();
+			updated++;
 			depth++;
 		}
 	}
@@ -1529,6 +1677,7 @@ backfill_first_depths(struct backfill_index *idx, struct phase *phase)
 	db_batch_flush();
 	phase_update(phase, idx->num_commits);
 	free(trail.items);
+	return updated;
 }
 
 static struct backfill_index *
@@ -1632,7 +1781,7 @@ update_change(int64_t path_id, int64_t commit_id, int64_t last_commit_id,
 	db_batch_check();
 }
 
-static void
+static size_t
 backfill_one_path(int64_t path_id, int64_t published_commit_id,
 		  const struct backfill_index *idx, struct backfill_buf *buf)
 {
@@ -1688,30 +1837,32 @@ backfill_one_path(int64_t path_id, int64_t published_commit_id,
 		update_change(path_id, idx->commit_ids[curr],
 			      idx->commit_ids[last], idx->first_depth[curr]);
 	}
+	return pending_count;
 }
 
-static uint64_t
+static void
 backfill_repository(int64_t published_commit_id)
 {
 	uint64_t path_total = 0;
 	struct phase phase;
 
-	phase_begin(&phase, "bf.load", true, 0);
+	phase_begin(&phase, "bf.load", "commit", 0);
 	struct backfill_index *idx = build_backfill_index(&phase);
-	phase_end(&phase);
+	phase_end(&phase, NULL);
 	if (!idx)
-		return 0;
+		return;
 
-	phase_begin(&phase, "bf.depths", true, idx->num_commits);
-	backfill_first_depths(idx, &phase);
-	phase_end(&phase);
+	phase_begin(&phase, "bf.depths", "commit", idx->num_commits);
+	uint64_t depths_updated = backfill_first_depths(idx, &phase);
+	phase_result(&phase, depths_updated, "depth");
+	phase_end(&phase, "updated");
 	test_phase(TEST_BACKFILL);
 
 	// List paths with at least one unfilled change in this repository.
 	// Read them all first: an open cursor would pin the WAL (db_step).
 	int64_t *path_ids = NULL;
 	size_t path_ids_alloc = 0;
-	phase_begin(&phase, "bf.list", true, 0);
+	phase_begin(&phase, "bf.list", "path", 0);
 	sqlite3_stmt *list_paths = stmts[STMT_BACKFILL_LIST_PATHS];
 	sqlite3_reset(list_paths);
 	sqlite3_bind_int64(list_paths, 1, repository_id);
@@ -1721,14 +1872,14 @@ backfill_repository(int64_t published_commit_id)
 		path_ids[path_total++] = sqlite3_column_int64(list_paths, 0);
 		phase_update(&phase, path_total);
 	}
-	phase_end(&phase);
+	phase_end(&phase, NULL);
 	if (!path_total) {
 		free(path_ids);
 		backfill_index_free(idx);
-		return 0;
+		return;
 	}
 
-	phase_begin(&phase, "bf.paths", true, path_total);
+	phase_begin(&phase, "bf.paths", "path", path_total);
 
 	size_t bitmap_size = (idx->num_commits + 7) / 8;
 	struct backfill_buf buf = {
@@ -1739,18 +1890,20 @@ backfill_repository(int64_t published_commit_id)
 	};
 	CALLOC_ARRAY(buf.bitmap, bitmap_size);
 
+	uint64_t changes_updated = 0;
 	for (size_t i = 0; i < path_total; i++) {
-		backfill_one_path(path_ids[i], published_commit_id, idx, &buf);
+		changes_updated += backfill_one_path(
+		    path_ids[i], published_commit_id, idx, &buf);
 		phase_update(&phase, i + 1);
 	}
 	db_batch_flush();
-	phase_end(&phase);
+	phase_result(&phase, changes_updated, "change");
+	phase_end(&phase, "updated");
 
 	free(path_ids);
 	free(buf.pending);
 	free(buf.bitmap);
 	backfill_index_free(idx);
-	return path_total;
 }
 
 static void
@@ -1797,8 +1950,8 @@ run_sync(const char *database, const char *name)
 	struct ref_snapshot snapshot = {0};
 	collect_refs(&snapshot);
 
-	// Walk each ref's history, inserting commits and changes as we go
-	phase_begin(&phase, "walk", true, 0);
+	// Walk each ref's history, inserting commits and changes as we go.
+	phase_begin(&phase, "walk", "new commit", 0);
 	int64_t last_commit_id = 0;
 	for (size_t i = 0; i < snapshot.nr; i++) {
 		struct commit *commit =
@@ -1807,23 +1960,28 @@ run_sync(const char *database, const char *name)
 		if (last)
 			last_commit_id = last; // later walks insert larger ids
 	}
-	uint64_t new_commits = phase.count;
-	phase_end(&phase);
+	phase_end(&phase, NULL);
 
 	strmap_clear(&path_map, 0);
 	free(gitdir);
 	repo_clear(the_repository);
 
-	uint64_t paths_backfilled = 0;
 	if (last_commit_id) {
 		test_phase(TEST_WALK);
-		paths_backfilled = backfill_repository(published_commit_id);
+		backfill_repository(published_commit_id);
 		published_commit_id = last_commit_id;
 	}
 
-	phase_begin(&phase, "publish", false, 0);
-	publish_refs(&snapshot, published_commit_id, synced_at);
-	phase_end(&phase);
+	phase_begin(&phase, "publish", "ref", snapshot.nr);
+	uint64_t deleted_refs =
+	    publish_refs(&snapshot, published_commit_id, synced_at, &phase);
+	if (deleted_refs) {
+		phase_result(&phase, snapshot.nr, "ref");
+		phase_result(&phase, deleted_refs, NULL);
+		phase_end(&phase, "deleted");
+	} else {
+		phase_end(&phase, NULL);
+	}
 
 	db_checkpoint();
 	struct sync_sample end = sample_sync(database);
@@ -1842,10 +2000,6 @@ run_sync(const char *database, const char *name)
 	struct strbuf peak = STRBUF_INIT;
 	add_size(&peak, end.peak_rss, false);
 
-	print_field("indexed",
-		    "%" PRIu64 " new commits, %" PRIu64
-		    " paths backfilled, %zu refs",
-		    new_commits, paths_backfilled, snapshot.nr);
 	print_field("database", "%s", db.buf);
 
 	// Off-CPU includes both I/O and scheduler delays.
@@ -1936,6 +2090,12 @@ main(int argc, char *const argv[])
 	int i = 0;
 	unsigned mode = 0;
 
+	git_warning = get_warn_routine();
+	git_error = get_error_routine();
+	set_warn_routine(report_warning);
+	set_error_routine(report_error);
+	set_die_routine(report_die);
+
 	while ((i = getopt(argc, argv, "a:t:srlhv")) != -1) {
 		switch (i) {
 		case 'a':
@@ -1987,7 +2147,10 @@ main(int argc, char *const argv[])
 		name = argv[optind];
 	}
 
-	show_progress = isatty(STDERR_FILENO);
+	const char *term = getenv("TERM");
+	show_progress =
+	    isatty(STDERR_FILENO) && (!term || strcmp(term, "dumb"));
+
 	bool writer = mode & (MODE_SYNC | MODE_ADD | MODE_REMOVE);
 	if (writer)
 		lock_database(database);

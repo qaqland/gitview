@@ -44,7 +44,8 @@ synced_at() { sqlite3 "$dir/db" 'SELECT synced_at FROM repositories;'; }
 	run sync_merges
 	assert_success
 	assert_output --partial '0 new commits'
-	assert_output --partial '0 paths backfilled'
+	assert_output --partial '1 deleted'
+	refute_output --partial 'bf.'
 	assert_equal "$(published_mark)" "$mark"
 	(($(synced_at) > 1))
 	assert_full "$dir/db" "$repo" merges
@@ -59,7 +60,8 @@ synced_at() { sqlite3 "$dir/db" 'SELECT synced_at FROM repositories;'; }
 	run sync_merges
 	assert_success
 	assert_output --partial '0 new commits'
-	assert_output --partial '0 paths backfilled'
+	refute_output --partial 'discard   :'
+	refute_output --partial 'bf.'
 	(($(synced_at) > 1))
 	assert_equal "$(dump "$dir/db")" "$before"
 }
@@ -186,7 +188,9 @@ default_tip() {
 	"$index" -t "$dir/db" other
 	assert_equal "$(dump "$dir/db")" "$staged"
 	clean=$(dump "$dir/db" other)
-	sync_merges
+	run sync_merges
+	assert_success
+	assert_output --partial 'discard   :'
 	assert_equal "$(dump "$dir/db" other)" "$clean"
 	assert_full "$dir/db" "$a" merges
 	assert_full "$dir/db" "$b" other
