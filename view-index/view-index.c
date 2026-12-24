@@ -509,6 +509,8 @@ const char *texts[STMT_COUNT] = {
 static sqlite3 *conn = NULL;
 static sqlite3_stmt *stmts[STMT_COUNT];
 
+// Sync only.
+static int64_t repository_id;
 static struct strmap path_map;
 
 static int
@@ -1010,7 +1012,7 @@ run_remove(const char *name)
 }
 
 static int64_t
-get_commit_id(int64_t repository_id, const char *hash)
+get_commit_id(const char *hash)
 {
 	sqlite3_stmt *stmt = stmts[STMT_GET_COMMIT_ID];
 	sqlite3_reset(stmt);
@@ -1026,13 +1028,13 @@ get_commit_id(int64_t repository_id, const char *hash)
 }
 
 static bool
-commit_exists(int64_t repository_id, const char *hash)
+commit_exists(const char *hash)
 {
-	return get_commit_id(repository_id, hash) != 0;
+	return get_commit_id(hash) != 0;
 }
 
 static int64_t
-insert_commit(int64_t repository_id, const char *hash, const char *parent_hash)
+insert_commit(const char *hash, const char *parent_hash)
 {
 	db_batch_begin();
 	sqlite3_stmt *stmt = stmts[STMT_INSERT_COMMIT];
@@ -1093,8 +1095,7 @@ cache:
 }
 
 static void
-insert_change_row(int64_t commit_id, int64_t path_id, int64_t repository_id,
-		  const char *path)
+insert_change_row(int64_t commit_id, int64_t path_id, const char *path)
 {
 	db_batch_begin();
 	sqlite3_stmt *stmt = stmts[STMT_INSERT_CHANGE];
@@ -1112,8 +1113,7 @@ insert_change_row(int64_t commit_id, int64_t path_id, int64_t repository_id,
 }
 
 static void
-insert_changes_for_commit(int64_t commit_id, int64_t repository_id,
-			  struct commit *commit)
+insert_changes_for_commit(int64_t commit_id, struct commit *commit)
 {
 	struct diff_options opt;
 	repo_diff_setup(the_repository, &opt);
@@ -1145,7 +1145,7 @@ insert_changes_for_commit(int64_t commit_id, int64_t repository_id,
 		if (!path_id)
 			goto cleanup;
 
-		insert_change_row(commit_id, path_id, repository_id, path);
+		insert_change_row(commit_id, path_id, path);
 
 		const char *slash = strchr(path, '/');
 		while (slash) {
@@ -1168,8 +1168,7 @@ insert_changes_for_commit(int64_t commit_id, int64_t repository_id,
 			if (!dir_id)
 				goto cleanup;
 
-			insert_change_row(commit_id, dir_id, repository_id,
-					  dir.buf);
+			insert_change_row(commit_id, dir_id, dir.buf);
 		}
 	}
 
@@ -1181,8 +1180,7 @@ cleanup:
 
 // Returns the last commit_id inserted, or 0 if none: commit_id only grows.
 static int64_t
-walk_commit_history(int64_t repository_id, struct commit *commit,
-		    struct phase *phase)
+walk_commit_history(struct commit *commit, struct phase *phase)
 {
 	int64_t last_commit_id = 0;
 	struct commit_list *stack = NULL;
@@ -1193,7 +1191,7 @@ walk_commit_history(int64_t repository_id, struct commit *commit,
 		const char *hash = oid_to_hex(&c->object.oid);
 
 		// If this commit is already indexed, skip it and its ancestors.
-		if (commit_exists(repository_id, hash))
+		if (commit_exists(hash))
 			continue;
 
 		if (repo_parse_commit(the_repository, c))
@@ -1204,9 +1202,8 @@ walk_commit_history(int64_t repository_id, struct commit *commit,
 		if (c->parents)
 			parent_hash = oid_to_hex(&c->parents->item->object.oid);
 
-		int64_t commit_id =
-		    insert_commit(repository_id, hash, parent_hash);
-		insert_changes_for_commit(commit_id, repository_id, c);
+		int64_t commit_id = insert_commit(hash, parent_hash);
+		insert_changes_for_commit(commit_id, c);
 		last_commit_id = commit_id;
 		phase_update(phase, phase->count + 1);
 
@@ -1281,10 +1278,10 @@ ref_snapshot_clear(struct ref_snapshot *snapshot)
 }
 
 static void
-upsert_ref(int64_t repository_id, const struct ref_entry *ref)
+upsert_ref(const struct ref_entry *ref)
 {
 	const char *hash = oid_to_hex(&ref->oid);
-	int64_t commit_id = get_commit_id(repository_id, hash);
+	int64_t commit_id = get_commit_id(hash);
 	if (!commit_id)
 		err("ref %s points to unknown commit %s", ref->name, hash);
 
@@ -1307,8 +1304,8 @@ upsert_ref(int64_t repository_id, const struct ref_entry *ref)
 }
 
 static void
-publish_refs(int64_t repository_id, const struct ref_snapshot *snapshot,
-	     int64_t published_commit_id, time_t synced_at)
+publish_refs(const struct ref_snapshot *snapshot, int64_t published_commit_id,
+	     time_t synced_at)
 {
 	db_batch_flush();
 	db_exec("BEGIN IMMEDIATE");
@@ -1321,7 +1318,7 @@ publish_refs(int64_t repository_id, const struct ref_snapshot *snapshot,
 
 	// Upsert clears is_dirty for each live ref.
 	for (size_t i = 0; i < snapshot->nr; i++)
-		upsert_ref(repository_id, &snapshot->items[i]);
+		upsert_ref(&snapshot->items[i]);
 
 	stmt = stmts[STMT_DELETE_DIRTY_REFS];
 	sqlite3_reset(stmt);
@@ -1343,7 +1340,7 @@ publish_refs(int64_t repository_id, const struct ref_snapshot *snapshot,
 }
 
 static void
-discard_unpublished(int64_t repository_id, int64_t published_commit_id)
+discard_unpublished(int64_t published_commit_id)
 {
 	static const int discard[] = {
 	    STMT_DISCARD_ANCESTORS,
@@ -1517,7 +1514,7 @@ backfill_first_depths(struct backfill_index *idx, struct phase *phase)
 }
 
 static struct backfill_index *
-build_backfill_index(int64_t repository_id, struct phase *phase)
+build_backfill_index(struct phase *phase)
 {
 	struct backfill_index *idx = xcalloc(1, sizeof(*idx));
 	struct backfill_index *result = NULL;
@@ -1618,9 +1615,8 @@ update_change(int64_t path_id, int64_t commit_id, int64_t last_commit_id,
 }
 
 static void
-backfill_one_path(int64_t path_id, int64_t repository_id,
-		  int64_t published_commit_id, const struct backfill_index *idx,
-		  struct backfill_buf *buf)
+backfill_one_path(int64_t path_id, int64_t published_commit_id,
+		  const struct backfill_index *idx, struct backfill_buf *buf)
 {
 	sqlite3_stmt *get_commits = stmts[STMT_BACKFILL_PATH_COMMITS];
 
@@ -1677,14 +1673,13 @@ backfill_one_path(int64_t path_id, int64_t repository_id,
 }
 
 static uint64_t
-backfill_repository(int64_t repository_id, int64_t published_commit_id)
+backfill_repository(int64_t published_commit_id)
 {
 	uint64_t path_total = 0;
 	struct phase phase;
 
 	phase_begin(&phase, "bf.load", true, 0);
-	struct backfill_index *idx =
-	    build_backfill_index(repository_id, &phase);
+	struct backfill_index *idx = build_backfill_index(&phase);
 	phase_end(&phase);
 	if (!idx)
 		return 0;
@@ -1727,8 +1722,7 @@ backfill_repository(int64_t repository_id, int64_t published_commit_id)
 	CALLOC_ARRAY(buf.bitmap, bitmap_size);
 
 	for (size_t i = 0; i < path_total; i++) {
-		backfill_one_path(path_ids[i], repository_id,
-				  published_commit_id, idx, &buf);
+		backfill_one_path(path_ids[i], published_commit_id, idx, &buf);
 		phase_update(&phase, i + 1);
 	}
 	db_batch_flush();
@@ -1756,7 +1750,7 @@ run_sync(const char *database, const char *name)
 	if (rc != SQLITE_ROW)
 		err("repository not found: %s", name);
 
-	int64_t repository_id = sqlite3_column_int64(stmt, 0);
+	repository_id = sqlite3_column_int64(stmt, 0);
 	char *gitdir = xstrdup((const char *)sqlite3_column_text(stmt, 1));
 	int64_t published_commit_id = sqlite3_column_int64(stmt, 2); // NULL: 0
 	sqlite3_reset(stmt);
@@ -1769,7 +1763,7 @@ run_sync(const char *database, const char *name)
 	print_field("name", "%s", name);
 	print_field("path", "%s", gitdir);
 
-	discard_unpublished(repository_id, published_commit_id);
+	discard_unpublished(published_commit_id);
 
 	if (repo_init(the_repository, gitdir, NULL) < 0)
 		err("cannot initialize repository: %s", gitdir);
@@ -1798,8 +1792,7 @@ run_sync(const char *database, const char *name)
 	for (size_t i = 0; i < snapshot.nr; i++) {
 		struct commit *commit =
 		    lookup_commit(the_repository, &snapshot.items[i].oid);
-		int64_t last =
-		    walk_commit_history(repository_id, commit, &phase);
+		int64_t last = walk_commit_history(commit, &phase);
 		if (last)
 			last_commit_id = last; // later walks insert larger ids
 	}
@@ -1813,13 +1806,12 @@ run_sync(const char *database, const char *name)
 	uint64_t paths_backfilled = 0;
 	if (last_commit_id) {
 		test_phase(TEST_WALK);
-		paths_backfilled =
-		    backfill_repository(repository_id, published_commit_id);
+		paths_backfilled = backfill_repository(published_commit_id);
 		published_commit_id = last_commit_id;
 	}
 
 	phase_begin(&phase, "publish", false, 0);
-	publish_refs(repository_id, &snapshot, published_commit_id, synced_at);
+	publish_refs(&snapshot, published_commit_id, synced_at);
 	phase_end(&phase);
 
 	db_checkpoint();
@@ -1866,7 +1858,7 @@ run_status(const char *name)
 	if (rc != SQLITE_ROW)
 		err("repository not found: %s", name);
 
-	int64_t repository_id = sqlite3_column_int64(stmt, 0);
+	int64_t id = sqlite3_column_int64(stmt, 0);
 	char *path = xstrdup((const char *)sqlite3_column_text(stmt, 1));
 	char synced[64] = "never";
 	if (sqlite3_column_type(stmt, 3) != SQLITE_NULL) {
@@ -1884,21 +1876,21 @@ run_status(const char *name)
 
 	stmt = stmts[STMT_STATUS_COMMIT_COUNT];
 	sqlite3_reset(stmt);
-	sqlite3_bind_int64(stmt, 1, repository_id);
+	sqlite3_bind_int64(stmt, 1, id);
 	if (db_step(stmt) == SQLITE_ROW)
 		commits = sqlite3_column_int64(stmt, 0);
 	sqlite3_reset(stmt);
 
 	stmt = stmts[STMT_STATUS_CHANGE_COUNT];
 	sqlite3_reset(stmt);
-	sqlite3_bind_int64(stmt, 1, repository_id);
+	sqlite3_bind_int64(stmt, 1, id);
 	if (db_step(stmt) == SQLITE_ROW)
 		changes = sqlite3_column_int64(stmt, 0);
 	sqlite3_reset(stmt);
 
 	stmt = stmts[STMT_STATUS_REF_COUNTS];
 	sqlite3_reset(stmt);
-	sqlite3_bind_int64(stmt, 1, repository_id);
+	sqlite3_bind_int64(stmt, 1, id);
 	while (db_step(stmt) == SQLITE_ROW) {
 		int ref_type = sqlite3_column_int(stmt, 0);
 		int64_t count = sqlite3_column_int64(stmt, 1);
