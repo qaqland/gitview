@@ -1594,6 +1594,7 @@ idmap_get(const struct idmap *m, int64_t key)
 
 struct backfill_index {
 	uint32_t num_commits;
+	uint32_t pending_depths; // commits with NULL first_depth at load time
 
 	struct idmap idmap; // global commit_id -> commit local_idx
 
@@ -1634,15 +1635,12 @@ update_first_depth(int64_t commit_id, uint32_t depth)
 		err("failed to update first_depth: %s", sqlite3_errmsg(conn));
 }
 
-static uint64_t
+static void
 backfill_first_depths(struct backfill_index *idx, struct phase *phase)
 {
 	struct local_index_stack trail = {0};
-	uint64_t updated = 0;
 
 	for (uint32_t i = 0; i < idx->num_commits; i++) {
-		phase_update(phase, i);
-
 		uint32_t curr = i;
 		uint32_t depth;
 
@@ -1669,15 +1667,13 @@ backfill_first_depths(struct backfill_index *idx, struct phase *phase)
 			db_batch_begin();
 			update_first_depth(idx->commit_ids[v], depth);
 			db_batch_check();
-			updated++;
+			phase_update(phase, phase->count + 1);
 			depth++;
 		}
 	}
 
 	db_batch_flush();
-	phase_update(phase, idx->num_commits);
 	free(trail.items);
-	return updated;
 }
 
 static struct backfill_index *
@@ -1708,10 +1704,12 @@ build_backfill_index(struct phase *phase)
 			parent_ids[num] = sqlite3_column_int64(stmt, 1);
 
 		ALLOC_GROW(idx->first_depth, num + 1, first_depth_alloc);
-		if (sqlite3_column_type(stmt, 2) == SQLITE_NULL)
+		if (sqlite3_column_type(stmt, 2) == SQLITE_NULL) {
 			idx->first_depth[num] = UINT32_MAX;
-		else
+			idx->pending_depths++;
+		} else {
 			idx->first_depth[num] = sqlite3_column_int64(stmt, 2);
+		}
 
 		num++;
 		phase_update(phase, num);
@@ -1852,9 +1850,9 @@ backfill_repository(int64_t published_commit_id)
 	if (!idx)
 		return;
 
-	phase_begin(&phase, "bf.depths", "commit", idx->num_commits);
-	uint64_t depths_updated = backfill_first_depths(idx, &phase);
-	phase_result(&phase, depths_updated, "depth");
+	phase_begin(&phase, "bf.depths", "depth", idx->pending_depths);
+	if (idx->pending_depths)
+		backfill_first_depths(idx, &phase);
 	phase_end(&phase, "updated");
 	test_phase(TEST_BACKFILL);
 
