@@ -58,6 +58,7 @@ seconds(uint64_t ns)
 //	 bf.list   : 8168 paths, 0.05s
 //	 bf.paths  : 412340 changes updated, 1.30s
 //	 publish   : 1027 refs, 0.00s
+//	 wal       : 4 checkpoints, 0.38s total
 //	 database  : 45.8M (+45.7M), 205.2M written
 //	 usage     : sync 13.05s, cpu 12.86s, off-cpu 0.19s, peak 462.4M
 #define LABEL_WIDTH 10
@@ -153,6 +154,8 @@ struct phase {
 	struct strbuf result;
 };
 
+static struct phase *current_phase;
+
 static void
 add_unit(struct strbuf *buf, uint64_t n, const char *unit)
 {
@@ -180,7 +183,7 @@ is_foreground_stderr(void)
 }
 
 static void
-phase_draw(struct phase *p, uint64_t now)
+phase_draw(struct phase *p, uint64_t now, const char *status)
 {
 	p->last_draw = now;
 	if (!is_foreground_stderr())
@@ -196,6 +199,8 @@ phase_draw(struct phase *p, uint64_t now)
 	} else {
 		add_count(&buf, p->count, p->unit);
 	}
+	if (status)
+		strbuf_addf(&buf, ", %s", status);
 	emit_progress(p->label, buf.buf);
 	strbuf_release(&buf);
 }
@@ -211,8 +216,10 @@ phase_begin(struct phase *p, const char *label, const char *unit,
 	    .wall_start = getnanotime(),
 	    .result = STRBUF_INIT,
 	};
-	if (show_progress && unit)
-		phase_draw(p, p->wall_start);
+	if (show_progress && unit) {
+		current_phase = p;
+		phase_draw(p, p->wall_start, NULL);
+	}
 }
 
 static void
@@ -233,7 +240,7 @@ phase_update(struct phase *p, uint64_t count)
 	uint64_t now = getnanotime();
 	if (now - p->last_draw < PROGRESS_INTERVAL_NS)
 		return;
-	phase_draw(p, now);
+	phase_draw(p, now, NULL);
 }
 
 // Report work done when it differs from the progress counter.
@@ -243,6 +250,13 @@ phase_result(struct phase *p, uint64_t count, const char *unit)
 	if (p->result.len)
 		strbuf_addstr(&p->result, ", ");
 	add_count(&p->result, count, unit);
+}
+
+static void
+phase_release(struct phase *p)
+{
+	current_phase = NULL;
+	strbuf_release(&p->result);
 }
 
 static void
@@ -260,7 +274,7 @@ phase_end(struct phase *p, const char *action)
 		strbuf_addstr(result, ", ");
 	strbuf_addf(result, "%.2fs", seconds(getnanotime() - p->wall_start));
 	emit_line(p->label, result->buf);
-	strbuf_release(result);
+	phase_release(p);
 }
 
 static off_t
@@ -698,21 +712,15 @@ test_parse_number(const char *s)
 	return *end || errno ? -1 : n;
 }
 
-static int
-test_wal_hook(void *arg, sqlite3 *db, const char *name, int frames)
+static void
+test_wal_commit(void)
 {
 	if (++test.commits == test.crash_commit)
 		raise(SIGKILL);
-
-	// Keeps the autocheckpoint this hook replaces.
-	(void)arg;
-	if (frames >= DB_WAL_AUTOCHECKPOINT)
-		sqlite3_wal_checkpoint(db, name);
-	return SQLITE_OK;
 }
 
 static void
-test_init(sqlite3 *db, const char *path)
+test_init(const char *path)
 {
 	const char *batch = getenv("VIEW_INDEX_TEST_BATCH");
 	const char *crash = getenv("VIEW_INDEX_TEST_CRASH");
@@ -737,8 +745,6 @@ test_init(sqlite3 *db, const char *path)
 			err("invalid VIEW_INDEX_TEST_PAUSE: '%s'", pause);
 		test.pause_file = xstrfmt("%s.paused", path);
 	}
-
-	sqlite3_wal_hook(db, test_wal_hook, NULL);
 }
 
 static void
@@ -781,10 +787,60 @@ test_finish(void)
 
 #define DB_BATCH_SIZE test.batch
 #else
-#define test_init(db, path) ((void)(db), (void)(path))
+#define test_init(path) ((void)(path))
+#define test_wal_commit() ((void)0)
 #define test_phase(phase) ((void)(phase))
 #define test_finish() ((void)0)
 #endif
+
+struct wal_stats {
+	uint64_t checkpoints;
+	uint64_t elapsed; // nanoseconds, including automatic checkpoints
+};
+
+static struct wal_stats wal;
+
+static int
+db_checkpoint(sqlite3 *db, const char *name, int mode)
+{
+	uint64_t start = getnanotime();
+	int rc = sqlite3_wal_checkpoint_v2(db, name, mode, NULL, NULL);
+	wal.elapsed += getnanotime() - start;
+	wal.checkpoints++;
+	if (rc != SQLITE_OK && rc != SQLITE_BUSY)
+		warning("WAL checkpoint failed: %s", sqlite3_errmsg(db));
+	return rc;
+}
+
+// Replaces sqlite3_wal_autocheckpoint().
+static int
+wal_hook(void *, sqlite3 *db, const char *name, int frames)
+{
+	test_wal_commit();
+	if (frames >= DB_WAL_AUTOCHECKPOINT) {
+		if (current_phase)
+			phase_draw(current_phase, getnanotime(),
+				   "checkpointing WAL");
+		db_checkpoint(db, name, SQLITE_CHECKPOINT_PASSIVE);
+		if (current_phase)
+			phase_draw(current_phase, getnanotime(), NULL);
+	}
+	return SQLITE_OK; // Already committed.
+}
+
+static void
+print_wal_stats(int rc)
+{
+	struct strbuf buf = STRBUF_INIT;
+	add_count(&buf, wal.checkpoints, "checkpoint");
+	strbuf_addf(&buf, ", %.2fs total", seconds(wal.elapsed));
+	if (rc == SQLITE_BUSY)
+		strbuf_addstr(&buf, ", busy");
+	else if (rc != SQLITE_OK)
+		strbuf_addstr(&buf, ", failed");
+	emit_line("wal", buf.buf);
+	strbuf_release(&buf);
+}
 
 static sqlite3 *
 db_open(const char *path)
@@ -797,9 +853,8 @@ db_open(const char *path)
 		err("cannot open database '%s': %s", path, sqlite3_errmsg(db));
 	sqlite3_busy_timeout(db, 5000);
 
-	// Before test_init: this would replace its WAL hook.
-	sqlite3_wal_autocheckpoint(db, DB_WAL_AUTOCHECKPOINT);
-	test_init(db, path);
+	test_init(path);
+	sqlite3_wal_hook(db, wal_hook, NULL);
 
 	const char schema[] = {
 #embed "init.sql"
@@ -819,15 +874,6 @@ db_open(const char *path)
 	}
 
 	return db;
-}
-
-static void
-db_checkpoint(void)
-{
-	int rc = sqlite3_wal_checkpoint_v2(
-	    conn, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
-	if (rc != SQLITE_OK && rc != SQLITE_BUSY)
-		warning("WAL checkpoint failed: %s", sqlite3_errmsg(conn));
 }
 
 static void
@@ -1524,6 +1570,7 @@ discard_unpublished(int64_t published_commit_id)
 
 	if (!phase.count) {
 		clear_progress_line();
+		phase_release(&phase);
 		return;
 	}
 	phase_result(&phase, commits, "commit");
@@ -1907,6 +1954,7 @@ backfill_repository(int64_t published_commit_id)
 static void
 run_sync(const char *database, const char *name)
 {
+	wal = (struct wal_stats){0};
 	struct sync_sample start = sample_sync(database);
 	time_t started_at = time(NULL);
 	struct phase phase;
@@ -1981,8 +2029,12 @@ run_sync(const char *database, const char *name)
 		phase_end(&phase, NULL);
 	}
 
-	db_checkpoint();
+	if (show_progress && is_foreground_stderr())
+		emit_progress("wal", "checkpointing");
+	int checkpoint_rc =
+	    db_checkpoint(conn, NULL, SQLITE_CHECKPOINT_TRUNCATE);
 	struct sync_sample end = sample_sync(database);
+	print_wal_stats(checkpoint_rc);
 	uint64_t total = end.wall - start.wall;
 	uint64_t cpu = end.cpu - start.cpu;
 	off_t delta = end.db_size - start.db_size;
@@ -2149,8 +2201,7 @@ main(int argc, char *const argv[])
 	show_progress =
 	    isatty(STDERR_FILENO) && (!term || strcmp(term, "dumb"));
 
-	bool writer = mode & (MODE_SYNC | MODE_ADD | MODE_REMOVE);
-	if (writer)
+	if (mode & (MODE_SYNC | MODE_ADD | MODE_REMOVE))
 		lock_database(database);
 	conn = db_open(database);
 
@@ -2172,8 +2223,8 @@ main(int argc, char *const argv[])
 		break;
 	}
 	test_finish();
-	if (writer)
-		db_checkpoint();
+	if (mode & (MODE_ADD | MODE_REMOVE))
+		db_checkpoint(conn, NULL, SQLITE_CHECKPOINT_TRUNCATE);
 	db_close();
 	unlock_database();
 	return 0;

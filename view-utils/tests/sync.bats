@@ -20,6 +20,15 @@ synced_at() { sqlite3 "$dir/db" 'SELECT synced_at FROM repositories;'; }
 	assert_full "$dir/db" "$dir/merges.git" merges
 }
 
+@test "sync: a small sync reports just the final WAL checkpoint" {
+	local dir=$BATS_TEST_TMPDIR
+	mirror "$dir"
+	run sync_merges
+	assert_success
+	assert_output --regexp 'wal +: 1 checkpoint, [0-9]+\.[0-9]{2}s total'
+	refute_output --partial 'checkpointing'
+}
+
 @test "sync: a stale lock file does not block the next writer" {
 	local dir=$BATS_TEST_TMPDIR/lock
 	mirror "$dir"
