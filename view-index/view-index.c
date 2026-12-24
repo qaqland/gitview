@@ -1236,6 +1236,7 @@ struct ref_snapshot {
 struct ref_collection {
 	struct ref_snapshot *snapshot;
 	struct phase *phase;
+	enum ref_type type;
 };
 
 static int
@@ -1243,14 +1244,6 @@ collect_ref(const struct reference *ref, void *cb_data)
 {
 	struct ref_collection *collection = cb_data;
 	struct ref_snapshot *snapshot = collection->snapshot;
-
-	enum ref_type type;
-	if (starts_with(ref->name, "refs/heads/"))
-		type = REF_BRANCH;
-	else if (starts_with(ref->name, "refs/tags/"))
-		type = REF_TAG;
-	else
-		return 0;
 
 	// Skip anything that does not resolve to a commit.
 	struct commit *commit =
@@ -1263,9 +1256,34 @@ collect_ref(const struct reference *ref, void *cb_data)
 	oidcpy(&entry->oid, &commit->object.oid);
 	entry->name = xstrdup(ref->name);
 	entry->date = commit->date;
-	entry->type = type;
+	entry->type = collection->type;
 	phase_update(collection->phase, snapshot->nr);
 	return 0;
+}
+
+static void
+collect_refs(struct ref_snapshot *snapshot)
+{
+	struct phase phase;
+	phase_begin(&phase, "refs", true, 0);
+	struct ref_store *refs = get_main_ref_store(the_repository);
+	struct refs_for_each_ref_options opts = {0};
+	struct ref_collection collection = {
+	    .snapshot = snapshot,
+	    .phase = &phase,
+	};
+
+	opts.prefix = "refs/heads/";
+	collection.type = REF_BRANCH;
+	if (refs_for_each_ref_ext(refs, collect_ref, &collection, &opts))
+		err("failed to collect branches");
+
+	opts.prefix = "refs/tags/";
+	collection.type = REF_TAG;
+	if (refs_for_each_ref_ext(refs, collect_ref, &collection, &opts))
+		err("failed to collect tags");
+
+	phase_end(&phase);
 }
 
 static void
@@ -1775,16 +1793,9 @@ run_sync(const char *database, const char *name)
 	// Initialize on-demand cache for path lookups.
 	strmap_init(&path_map);
 
-	phase_begin(&phase, "refs", true, 0);
 	time_t synced_at = time(NULL);
 	struct ref_snapshot snapshot = {0};
-	struct ref_collection collection = {
-	    .snapshot = &snapshot,
-	    .phase = &phase,
-	};
-	refs_for_each_ref(get_main_ref_store(the_repository), collect_ref,
-			  &collection);
-	phase_end(&phase);
+	collect_refs(&snapshot);
 
 	// Walk each ref's history, inserting commits and changes as we go
 	phase_begin(&phase, "walk", true, 0);
