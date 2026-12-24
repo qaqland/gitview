@@ -154,7 +154,7 @@ struct phase {
 	struct strbuf result;
 };
 
-static struct phase *current_phase;
+static struct phase phase;
 
 static void
 add_unit(struct strbuf *buf, uint64_t n, const char *unit)
@@ -183,88 +183,87 @@ is_foreground_stderr(void)
 }
 
 static void
-phase_draw(struct phase *p, uint64_t now, const char *status)
+phase_draw(uint64_t now, const char *status)
 {
-	p->last_draw = now;
+	if (!show_progress || !phase.unit)
+		return;
+	phase.last_draw = now;
 	if (!is_foreground_stderr())
 		return;
 
 	struct strbuf buf = STRBUF_INIT;
-	if (p->total) {
+	if (phase.total) {
 		// " 25% (1/4) paths": the unit describes the total.
-		unsigned pct = p->count * 100 / p->total;
+		unsigned pct = phase.count * 100 / phase.total;
 		strbuf_addf(&buf, "%3u%% (%" PRIu64 "/%" PRIu64 ")", pct,
-			    p->count, p->total);
-		add_unit(&buf, p->total, p->unit);
+			    phase.count, phase.total);
+		add_unit(&buf, phase.total, phase.unit);
 	} else {
-		add_count(&buf, p->count, p->unit);
+		add_count(&buf, phase.count, phase.unit);
 	}
 	if (status)
 		strbuf_addf(&buf, ", %s", status);
-	emit_progress(p->label, buf.buf);
+	emit_progress(phase.label, buf.buf);
 	strbuf_release(&buf);
 }
 
 static void
-phase_begin(struct phase *p, const char *label, const char *unit,
-	    uint64_t total)
+phase_begin(const char *label, const char *unit, uint64_t total)
 {
-	*p = (struct phase){
+	phase = (struct phase){
 	    .label = label,
 	    .unit = unit,
 	    .total = total,
 	    .wall_start = getnanotime(),
 	    .result = STRBUF_INIT,
 	};
-	if (show_progress && unit) {
-		current_phase = p;
-		phase_draw(p, p->wall_start, NULL);
-	}
+	phase_draw(phase.wall_start, NULL);
 }
 
 static void
-phase_message(const struct phase *p, const char *msg)
+phase_message(const char *msg)
 {
 	if (!show_progress)
-		emit_line(p->label, msg);
+		emit_line(phase.label, msg);
 	else if (is_foreground_stderr())
-		emit_progress(p->label, msg);
+		emit_progress(phase.label, msg);
 }
 
 static void
-phase_update(struct phase *p, uint64_t count)
+phase_update(uint64_t count)
 {
-	p->count = count;
-	if (!show_progress || !p->unit)
+	phase.count = count;
+	if (!show_progress || !phase.unit)
 		return;
 	uint64_t now = getnanotime();
-	if (now - p->last_draw < PROGRESS_INTERVAL_NS)
+	if (now - phase.last_draw < PROGRESS_INTERVAL_NS)
 		return;
-	phase_draw(p, now, NULL);
+	phase_draw(now, NULL);
 }
 
 // Report work done when it differs from the progress counter.
 static void
-phase_result(struct phase *p, uint64_t count, const char *unit)
+phase_result(uint64_t count, const char *unit)
 {
-	if (p->result.len)
-		strbuf_addstr(&p->result, ", ");
-	add_count(&p->result, count, unit);
+	if (phase.result.len)
+		strbuf_addstr(&phase.result, ", ");
+	add_count(&phase.result, count, unit);
 }
 
 static void
-phase_release(struct phase *p)
+phase_release(void)
 {
-	current_phase = NULL;
-	strbuf_release(&p->result);
+	clear_progress_line();
+	strbuf_release(&phase.result);
+	phase = (struct phase){0};
 }
 
 static void
-phase_end(struct phase *p, const char *action)
+phase_end(const char *action)
 {
-	struct strbuf *result = &p->result;
-	if (!result->len && p->unit)
-		phase_result(p, p->count, p->unit);
+	struct strbuf *result = &phase.result;
+	if (!result->len && phase.unit)
+		phase_result(phase.count, phase.unit);
 	if (action) {
 		if (result->len)
 			strbuf_addch(result, ' ');
@@ -272,9 +271,9 @@ phase_end(struct phase *p, const char *action)
 	}
 	if (result->len)
 		strbuf_addstr(result, ", ");
-	strbuf_addf(result, "%.2fs", seconds(getnanotime() - p->wall_start));
-	emit_line(p->label, result->buf);
-	phase_release(p);
+	strbuf_addf(result, "%.2fs", seconds(getnanotime() - phase.wall_start));
+	emit_line(phase.label, result->buf);
+	phase_release();
 }
 
 static off_t
@@ -764,11 +763,11 @@ test_pause(void)
 }
 
 static void
-test_phase(enum test_phase phase)
+test_phase(enum test_phase point)
 {
-	if (phase == test.crash_phase)
+	if (point == test.crash_phase)
 		raise(SIGKILL);
-	if (phase == test.pause_phase && !test.paused) {
+	if (point == test.pause_phase && !test.paused) {
 		test.paused = true;
 		test_pause();
 	}
@@ -818,12 +817,9 @@ wal_hook(void *, sqlite3 *db, const char *name, int frames)
 {
 	test_wal_commit();
 	if (frames >= DB_WAL_AUTOCHECKPOINT) {
-		if (current_phase)
-			phase_draw(current_phase, getnanotime(),
-				   "checkpointing WAL");
+		phase_draw(getnanotime(), "checkpointing WAL");
 		db_checkpoint(db, name, SQLITE_CHECKPOINT_PASSIVE);
-		if (current_phase)
-			phase_draw(current_phase, getnanotime(), NULL);
+		phase_draw(getnanotime(), NULL);
 	}
 	return SQLITE_OK; // Already committed.
 }
@@ -956,12 +952,11 @@ lock_database(const char *database)
 	if (flock(lock_fd, LOCK_EX | LOCK_NB) < 0) {
 		if (errno != EWOULDBLOCK)
 			err("cannot lock '%s': %s", path.buf, strerror(errno));
-		struct phase phase;
-		phase_begin(&phase, "lock", NULL, 0);
-		phase_message(&phase, "waiting for another writer");
+		phase_begin("lock", NULL, 0);
+		phase_message("waiting for another writer");
 		if (flock(lock_fd, LOCK_EX) < 0)
 			err("cannot lock '%s': %s", path.buf, strerror(errno));
-		phase_end(&phase, "waited");
+		phase_end("waited");
 	}
 	strbuf_release(&path);
 }
@@ -1347,7 +1342,7 @@ cleanup:
 
 // Returns the last commit_id inserted, or 0 if none: commit_id only grows.
 static int64_t
-walk_commit_history(struct commit *commit, struct phase *phase)
+walk_commit_history(struct commit *commit)
 {
 	int64_t last_commit_id = 0;
 	struct commit_list *stack = NULL;
@@ -1372,7 +1367,7 @@ walk_commit_history(struct commit *commit, struct phase *phase)
 		int64_t commit_id = insert_commit(hash, parent_hash);
 		insert_changes_for_commit(commit_id, c);
 		last_commit_id = commit_id;
-		phase_update(phase, phase->count + 1);
+		phase_update(phase.count + 1);
 
 		// Walk up through *all* parents.
 		for (struct commit_list *p = c->parents; p; p = p->next)
@@ -1402,7 +1397,6 @@ struct ref_snapshot {
 
 struct ref_collection {
 	struct ref_snapshot *snapshot;
-	struct phase *phase;
 	enum ref_type type;
 };
 
@@ -1424,21 +1418,17 @@ collect_ref(const struct reference *ref, void *cb_data)
 	entry->name = xstrdup(ref->name);
 	entry->date = commit->date;
 	entry->type = collection->type;
-	phase_update(collection->phase, snapshot->nr);
+	phase_update(snapshot->nr);
 	return 0;
 }
 
 static void
 collect_refs(struct ref_snapshot *snapshot)
 {
-	struct phase phase;
-	phase_begin(&phase, "refs", "ref", 0);
+	phase_begin("refs", "ref", 0);
 	struct ref_store *refs = get_main_ref_store(the_repository);
 	struct refs_for_each_ref_options opts = {0};
-	struct ref_collection collection = {
-	    .snapshot = snapshot,
-	    .phase = &phase,
-	};
+	struct ref_collection collection = {.snapshot = snapshot};
 
 	opts.prefix = "refs/heads/";
 	collection.type = REF_BRANCH;
@@ -1452,9 +1442,9 @@ collect_refs(struct ref_snapshot *snapshot)
 		err("failed to collect tags");
 	size_t tags = snapshot->nr - branches;
 
-	phase_result(&phase, branches, "branch");
-	phase_result(&phase, tags, "tag");
-	phase_end(&phase, NULL);
+	phase_result(branches, "branch");
+	phase_result(tags, "tag");
+	phase_end(NULL);
 }
 
 static void
@@ -1494,7 +1484,7 @@ upsert_ref(const struct ref_entry *ref)
 
 static uint64_t
 publish_refs(const struct ref_snapshot *snapshot, int64_t published_commit_id,
-	     time_t synced_at, struct phase *phase)
+	     time_t synced_at)
 {
 	db_batch_flush();
 	db_exec("BEGIN IMMEDIATE");
@@ -1508,7 +1498,7 @@ publish_refs(const struct ref_snapshot *snapshot, int64_t published_commit_id,
 	// Upsert clears is_dirty for each live ref.
 	for (size_t i = 0; i < snapshot->nr; i++) {
 		upsert_ref(&snapshot->items[i]);
-		phase_update(phase, i + 1);
+		phase_update(i + 1);
 	}
 
 	stmt = stmts[STMT_DELETE_DIRTY_REFS];
@@ -1548,35 +1538,33 @@ discard_rows(int statement, int64_t published_commit_id)
 static void
 discard_unpublished(int64_t published_commit_id)
 {
-	struct phase phase;
-	phase_begin(&phase, "discard", "row", 0);
+	phase_begin("discard", "row", 0);
 
 	db_exec("BEGIN IMMEDIATE");
 
 	// Delete commits last: the other queries depend on them.
 	uint64_t ancestors =
 	    discard_rows(STMT_DISCARD_ANCESTORS, published_commit_id);
-	phase_update(&phase, ancestors);
+	phase_update(ancestors);
 
 	uint64_t changes =
 	    discard_rows(STMT_DISCARD_CHANGES, published_commit_id);
-	phase_update(&phase, ancestors + changes);
+	phase_update(ancestors + changes);
 
 	uint64_t commits =
 	    discard_rows(STMT_DISCARD_COMMITS, published_commit_id);
-	phase_update(&phase, ancestors + changes + commits);
+	phase_update(ancestors + changes + commits);
 
 	db_exec("COMMIT");
 
 	if (!phase.count) {
-		clear_progress_line();
-		phase_release(&phase);
+		phase_release();
 		return;
 	}
-	phase_result(&phase, commits, "commit");
-	phase_result(&phase, changes, "change");
-	phase_result(&phase, ancestors, "ancestor");
-	phase_end(&phase, NULL);
+	phase_result(commits, "commit");
+	phase_result(changes, "change");
+	phase_result(ancestors, "ancestor");
+	phase_end(NULL);
 }
 
 struct idmap {
@@ -1683,7 +1671,7 @@ update_first_depth(int64_t commit_id, uint32_t depth)
 }
 
 static void
-backfill_first_depths(struct backfill_index *idx, struct phase *phase)
+backfill_first_depths(struct backfill_index *idx)
 {
 	struct local_index_stack trail = {0};
 
@@ -1714,7 +1702,7 @@ backfill_first_depths(struct backfill_index *idx, struct phase *phase)
 			db_batch_begin();
 			update_first_depth(idx->commit_ids[v], depth);
 			db_batch_check();
-			phase_update(phase, phase->count + 1);
+			phase_update(phase.count + 1);
 			depth++;
 		}
 	}
@@ -1724,7 +1712,7 @@ backfill_first_depths(struct backfill_index *idx, struct phase *phase)
 }
 
 static struct backfill_index *
-build_backfill_index(struct phase *phase)
+build_backfill_index(void)
 {
 	struct backfill_index *idx = xcalloc(1, sizeof(*idx));
 	struct backfill_index *result = NULL;
@@ -1759,7 +1747,7 @@ build_backfill_index(struct phase *phase)
 		}
 
 		num++;
-		phase_update(phase, num);
+		phase_update(num);
 
 		if (num == UINT32_MAX)
 			err("backfill index reached UINT32_MAX commits");
@@ -1889,25 +1877,24 @@ static void
 backfill_repository(int64_t published_commit_id)
 {
 	uint64_t path_total = 0;
-	struct phase phase;
 
-	phase_begin(&phase, "bf.load", "commit", 0);
-	struct backfill_index *idx = build_backfill_index(&phase);
-	phase_end(&phase, NULL);
+	phase_begin("bf.load", "commit", 0);
+	struct backfill_index *idx = build_backfill_index();
+	phase_end(NULL);
 	if (!idx)
 		return;
 
-	phase_begin(&phase, "bf.depths", "depth", idx->pending_depths);
+	phase_begin("bf.depths", "depth", idx->pending_depths);
 	if (idx->pending_depths)
-		backfill_first_depths(idx, &phase);
-	phase_end(&phase, "updated");
+		backfill_first_depths(idx);
+	phase_end("updated");
 	test_phase(TEST_BACKFILL);
 
 	// List paths with at least one unfilled change in this repository.
 	// Read them all first: an open cursor would pin the WAL (db_step).
 	int64_t *path_ids = NULL;
 	size_t path_ids_alloc = 0;
-	phase_begin(&phase, "bf.list", "path", 0);
+	phase_begin("bf.list", "path", 0);
 	sqlite3_stmt *list_paths = stmts[STMT_BACKFILL_LIST_PATHS];
 	sqlite3_reset(list_paths);
 	sqlite3_bind_int64(list_paths, 1, repository_id);
@@ -1915,16 +1902,16 @@ backfill_repository(int64_t published_commit_id)
 	while (db_step(list_paths) == SQLITE_ROW) {
 		ALLOC_GROW(path_ids, path_total + 1, path_ids_alloc);
 		path_ids[path_total++] = sqlite3_column_int64(list_paths, 0);
-		phase_update(&phase, path_total);
+		phase_update(path_total);
 	}
-	phase_end(&phase, NULL);
+	phase_end(NULL);
 	if (!path_total) {
 		free(path_ids);
 		backfill_index_free(idx);
 		return;
 	}
 
-	phase_begin(&phase, "bf.paths", "path", path_total);
+	phase_begin("bf.paths", "path", path_total);
 
 	size_t bitmap_size = (idx->num_commits + 7) / 8;
 	struct backfill_buf buf = {
@@ -1939,11 +1926,11 @@ backfill_repository(int64_t published_commit_id)
 	for (size_t i = 0; i < path_total; i++) {
 		changes_updated += backfill_one_path(
 		    path_ids[i], published_commit_id, idx, &buf);
-		phase_update(&phase, i + 1);
+		phase_update(i + 1);
 	}
 	db_batch_flush();
-	phase_result(&phase, changes_updated, "change");
-	phase_end(&phase, "updated");
+	phase_result(changes_updated, "change");
+	phase_end("updated");
 
 	free(path_ids);
 	free(buf.pending);
@@ -1957,7 +1944,6 @@ run_sync(const char *database, const char *name)
 	wal = (struct wal_stats){0};
 	struct sync_sample start = sample_sync(database);
 	time_t started_at = time(NULL);
-	struct phase phase;
 
 	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
 	sqlite3_reset(stmt);
@@ -1997,16 +1983,16 @@ run_sync(const char *database, const char *name)
 	collect_refs(&snapshot);
 
 	// Walk each ref's history, inserting commits and changes as we go.
-	phase_begin(&phase, "walk", "new commit", 0);
+	phase_begin("walk", "new commit", 0);
 	int64_t last_commit_id = 0;
 	for (size_t i = 0; i < snapshot.nr; i++) {
 		struct commit *commit =
 		    lookup_commit(the_repository, &snapshot.items[i].oid);
-		int64_t last = walk_commit_history(commit, &phase);
+		int64_t last = walk_commit_history(commit);
 		if (last)
 			last_commit_id = last; // later walks insert larger ids
 	}
-	phase_end(&phase, NULL);
+	phase_end(NULL);
 
 	strmap_clear(&path_map, 0);
 	free(gitdir);
@@ -2018,15 +2004,15 @@ run_sync(const char *database, const char *name)
 		published_commit_id = last_commit_id;
 	}
 
-	phase_begin(&phase, "publish", "ref", snapshot.nr);
+	phase_begin("publish", "ref", snapshot.nr);
 	uint64_t deleted_refs =
-	    publish_refs(&snapshot, published_commit_id, synced_at, &phase);
+	    publish_refs(&snapshot, published_commit_id, synced_at);
 	if (deleted_refs) {
-		phase_result(&phase, snapshot.nr, "ref");
-		phase_result(&phase, deleted_refs, NULL);
-		phase_end(&phase, "deleted");
+		phase_result(snapshot.nr, "ref");
+		phase_result(deleted_refs, NULL);
+		phase_end("deleted");
 	} else {
-		phase_end(&phase, NULL);
+		phase_end(NULL);
 	}
 
 	if (show_progress && is_foreground_stderr())
