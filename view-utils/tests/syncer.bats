@@ -18,6 +18,8 @@ load lib/syncer.bash
 	mirror_named "$d" merges merges
 	run_syncer -t "$d/db"
 	assert_success
+	assert_output --regexp 'linear: synced in [0-9].*s'
+	assert_output --regexp 'merges: synced in [0-9].*s'
 	for repo in linear merges; do
 		assert_equal \
 			"$(sqlite3 "$d/db" "

@@ -241,6 +241,7 @@ func updateRepo(ctx context.Context, repo repoEntry) (bool, error) {
 // indexRepo runs view-index for one repository. A zero timeout means no limit;
 // a timeout counts as a failure of that repository only.
 func indexRepo(ctx context.Context, database string, repo repoEntry, timeout time.Duration) (bool, error) {
+	start := time.Now()
 	cmd := exec.Command(viewIndexBin, indexArgs(database, "--", repo.name)...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -256,6 +257,7 @@ func indexRepo(ctx context.Context, database string, repo repoEntry, timeout tim
 		logf("%s: sync failed", repo.name)
 		return false, nil
 	}
+	logf("%s: synced in %s", repo.name, time.Since(start).Round(time.Millisecond))
 	return true, nil
 }
 
