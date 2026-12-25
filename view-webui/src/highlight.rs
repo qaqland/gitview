@@ -1,6 +1,6 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap, hash_map};
 use std::fmt;
 use std::sync::OnceLock;
 
@@ -9,7 +9,7 @@ use syntect::highlighting::{Theme, ThemeSet};
 use syntect::html::{
     ClassStyle, ClassedHTMLGenerator, css_for_theme_with_class_style, line_tokens_to_classed_spans,
 };
-use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
+use syntect::parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
 const THEME_NAME: &str = "InspiredGitHub";
@@ -70,6 +70,19 @@ fn line_too_long(line: &str) -> bool {
     line.len() > MAX_HIGHLIGHT_LINE_CHARS && line.chars().count() > MAX_HIGHLIGHT_LINE_CHARS
 }
 
+fn scope_open_tag(scope: Scope, cache: &mut HashMap<Scope, String>) -> Option<&str> {
+    match cache.entry(scope) {
+        hash_map::Entry::Occupied(entry) => Some(entry.into_mut()),
+        hash_map::Entry::Vacant(entry) => {
+            // A single push on empty input emits only syntect's opening tag.
+            let ops = [(0, ScopeStackOp::Push(scope))];
+            let (tag, _) =
+                line_tokens_to_classed_spans("", &ops, CLASS_STYLE, &mut ScopeStack::new()).ok()?;
+            Some(entry.insert(tag))
+        }
+    }
+}
+
 /// Highlight source code as per-line HTML fragments using CSS classes.
 /// Returns None for unknown, plain-text, or long-line (e.g. minified) files
 /// so callers fall back to escaped text.
@@ -86,19 +99,39 @@ pub fn highlight_lines(path: &str, lines: &[String]) -> Option<Vec<String>> {
     if syntax.name == "Plain Text" {
         return None;
     }
-    // Same pipeline as syntect's ClassedHTMLGenerator, but keeping per-line fragments
-    // so the caller can render its own line-number table.
+    // Each line renders in its own `<td>`, so every line must be self-contained:
+    // reopen active scopes from prior lines and close remaining open spans at line end.
     let mut parse_state = ParseState::new(syntax);
     let mut scope_stack = ScopeStack::new();
+    let mut open_tags = HashMap::new();
+    let mut text = String::new();
     let mut out = Vec::with_capacity(lines.len());
     for line in lines {
-        let mut text = String::with_capacity(line.len() + 1);
+        text.clear();
         text.push_str(line);
         text.push('\n');
         let ops = parse_state.parse_line(&text, set).ok()?;
-        let (html, _delta) =
+        if line.is_empty() {
+            for (_, op) in ops {
+                scope_stack.apply(&op).ok()?;
+            }
+            out.push(String::new());
+            continue;
+        }
+        let mut html = String::with_capacity(line.len() + scope_stack.len() * 32);
+        for &scope in scope_stack.as_slice() {
+            html.push_str(scope_open_tag(scope, &mut open_tags)?);
+        }
+        let (spans, _delta) =
             line_tokens_to_classed_spans(&text, ops.as_slice(), CLASS_STYLE, &mut scope_stack)
                 .ok()?;
+        // Syntect needs the newline for parsing, but the table separates the lines.
+        for part in spans.split('\n') {
+            html.push_str(part);
+        }
+        for _ in 0..scope_stack.len() {
+            html.push_str("</span>");
+        }
         out.push(html);
     }
     Some(out)
