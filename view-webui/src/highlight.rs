@@ -111,26 +111,30 @@ pub fn highlight_lines(path: &str, lines: &[String]) -> Option<Vec<String>> {
         text.push_str(line);
         text.push('\n');
         let ops = parse_state.parse_line(&text, set).ok()?;
-        if line.is_empty() {
-            for (_, op) in ops {
-                scope_stack.apply(&op).ok()?;
+        // Parse the newline, but render only the source text. On an empty line
+        // all operations are trailing and only affect the next line's scopes.
+        let (visible, trailing) = ops.split_at(ops.partition_point(|(i, _)| *i < line.len()));
+        let (leading, inline) = visible.split_at(visible.partition_point(|(i, _)| *i == 0));
+        // Apply changes at byte zero before reopening spans so scopes that end
+        // here don't leave empty tags in the new cell.
+        for (_, op) in leading {
+            scope_stack.apply(op).ok()?;
+        }
+        let mut html = String::new();
+        if !line.is_empty() {
+            html.reserve(line.len() + scope_stack.len() * 32);
+            for &scope in scope_stack.as_slice() {
+                html.push_str(scope_open_tag(scope, &mut open_tags)?);
             }
-            out.push(String::new());
-            continue;
+            let (spans, _) =
+                line_tokens_to_classed_spans(line, inline, CLASS_STYLE, &mut scope_stack).ok()?;
+            html.push_str(&spans);
+            for _ in 0..scope_stack.len() {
+                html.push_str("</span>");
+            }
         }
-        let mut html = String::with_capacity(line.len() + scope_stack.len() * 32);
-        for &scope in scope_stack.as_slice() {
-            html.push_str(scope_open_tag(scope, &mut open_tags)?);
-        }
-        let (spans, _delta) =
-            line_tokens_to_classed_spans(&text, ops.as_slice(), CLASS_STYLE, &mut scope_stack)
-                .ok()?;
-        // Syntect needs the newline for parsing, but the table separates the lines.
-        for part in spans.split('\n') {
-            html.push_str(part);
-        }
-        for _ in 0..scope_stack.len() {
-            html.push_str("</span>");
+        for (_, op) in trailing {
+            scope_stack.apply(op).ok()?;
         }
         out.push(html);
     }
