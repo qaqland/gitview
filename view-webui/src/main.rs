@@ -1,4 +1,10 @@
-use std::{env, net::SocketAddr, path::PathBuf, time::Instant};
+use std::{
+    env,
+    io::{self, IsTerminal},
+    net::SocketAddr,
+    path::PathBuf,
+    time::Instant,
+};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use axum::{ServiceExt, extract::Request};
@@ -66,6 +72,7 @@ fn log_filter() -> EnvFilter {
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(log_filter())
+        .with_ansi(io::stdout().is_terminal())
         .init();
 
     let Some(cli) = parse_args()? else {
