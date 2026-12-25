@@ -23,7 +23,7 @@ html-escape = "0.3"
 percent-encoding = "2"
 rusqlite = "0.43"
 serde = { version = "1", features = ["derive"] }
-syntect = { version = "5.3", default-features = false, features = ["default-onig"] }
+syntect = { version = "5.3", default-features = false, features = ["default-themes", "html", "regex-onig"] }
 thiserror = "2"
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
@@ -31,6 +31,7 @@ toml = { version = "1", default-features = false, features = ["std", "parse", "s
 tower-http = { version = "0.7", features = ["normalize-path"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-onig"] }
 url = "2"
 view-query = { path = "../view-query" }
 

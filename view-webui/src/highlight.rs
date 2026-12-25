@@ -25,7 +25,7 @@ pub fn syntax_set() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
     SET.get_or_init(|| {
         let _timer = crate::debug_timing::start("highlight.syntax_init");
-        SyntaxSet::load_defaults_newlines()
+        two_face::syntax::extra_newlines()
     })
 }
 
