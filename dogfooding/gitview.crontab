@@ -1,0 +1,8 @@
+# Overlapping runs are safe: syncer takes a per-database lock.
+# Tips:
+# - crontab -u git gitview.crontab
+# - doas -u git /bin/sh
+
+SHELL=/bin/sh
+PATH=/usr/local/bin:/usr/bin:/bin
+0 */3 * * * syncer -t /var/lib/git/view.db -u -j 1 2>&1 | logger -t syncer -p daemon.info
