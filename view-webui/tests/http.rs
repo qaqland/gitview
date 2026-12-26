@@ -249,7 +249,8 @@ async fn explicit_sha1_and_sha256_repos_render_and_cache_consistently() {
         assert!(patch.starts_with(&format!("From {tip} ")));
         assert!(patch.contains("+second"));
 
-        // Full commit hash (both cases) is immutable; refs and prefixes are not.
+        // Raw bytes at a full commit hash (both cases) are immutable; HTML follows the
+        // configuration, and refs and prefixes can move, so those revalidate.
         let tip_upper = tip.to_ascii_uppercase();
         let mut cache_cases: Vec<(&str, bool)> = vec![
             (tip, true),
@@ -261,20 +262,18 @@ async fn explicit_sha1_and_sha256_repos_render_and_cache_consistently() {
             // 40-char prefix of a SHA-256 hash must resolve without immutable caching.
             cache_cases.push((&tip[..40], false));
         }
-        for (rev, expect_immutable) in cache_cases {
-            for uri in [
-                format!("/{paths_repo}/-/tree/{rev}"),
-                format!("/{paths_repo}/-/blob/{rev}/note.txt"),
-                format!("/{paths_repo}/-/raw/{rev}/note.txt"),
-                format!("/{paths_repo}/-/commit/{rev}"),
+        for (rev, full) in cache_cases {
+            for (uri, immutable) in [
+                (format!("/{paths_repo}/-/tree/{rev}"), false),
+                (format!("/{paths_repo}/-/blob/{rev}/note.txt"), false),
+                (format!("/{paths_repo}/-/raw/{rev}/note.txt"), full),
+                (format!("/{paths_repo}/-/commit/{rev}"), false),
             ] {
                 let (status, headers, _) = get(&app, &uri).await;
                 assert_eq!(status, StatusCode::OK, "{uri}");
                 assert_eq!(
-                    headers
-                        .get(header::CACHE_CONTROL)
-                        .map(|v| v.to_str().unwrap()),
-                    expect_immutable.then_some(IMMUTABLE),
+                    headers[header::CACHE_CONTROL],
+                    if immutable { IMMUTABLE } else { "no-cache" },
                     "{uri}"
                 );
             }

@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use askama::Template;
 use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -22,6 +24,14 @@ pub mod repos;
 pub mod tree;
 
 const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
+
+/// Keeps ETags from one process from matching after a restart with another configuration.
+static INSTANCE: LazyLock<String> = LazyLock::new(|| {
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{:x}", started.as_millis())
+});
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PathView<'a> {
@@ -490,14 +500,20 @@ pub fn is_full_commit_hash(rev: &ResolvedRev) -> bool {
     rev.input.eq_ignore_ascii_case(&rev.commit_hash)
 }
 
-pub fn weak_etag(state: &AppState, format: &str, commit_hash: &str, extra: Option<&str>) -> String {
+/// HTML is tagged with the request's configuration snapshot, the one the page renders from;
+/// plain data depends only on the commit.
+pub fn weak_etag(format: &str, commit_hash: &str, extra: Option<&str>, html: bool) -> String {
     let ver = crate::VERSION;
-    let config_gen = state.config_generation();
+    let config = if html {
+        format!("{}-{}-", *INSTANCE, config::current().generation)
+    } else {
+        String::new()
+    };
     match extra {
         Some(extra) if !extra.is_empty() => {
-            format!("W/\"{ver}-{config_gen}-{format}-{commit_hash}-{extra}\"")
+            format!("W/\"{ver}-{config}{format}-{commit_hash}-{extra}\"")
         }
-        _ => format!("W/\"{ver}-{config_gen}-{format}-{commit_hash}\""),
+        _ => format!("W/\"{ver}-{config}{format}-{commit_hash}\""),
     }
 }
 
@@ -530,12 +546,13 @@ pub fn apply_cache_headers(
     if let Ok(value) = HeaderValue::from_str(etag) {
         headers.insert(header::ETAG, value);
     }
-    if immutable {
-        headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(IMMUTABLE_CACHE),
-        );
-    }
+    // HTML follows the configuration and templates, so only bytes fixed by a full hash are immutable.
+    let cache = if immutable {
+        IMMUTABLE_CACHE
+    } else {
+        "no-cache"
+    };
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     if vary_accept {
         headers.insert(header::VARY, HeaderValue::from_static("Accept"));
     }

@@ -53,6 +53,8 @@ pub struct AppConfig {
     pub bind: String,
     pub source: ConfigSource,
     pub site: SiteConfig,
+    /// Counts reloads; part of every HTML ETag.
+    pub generation: u64,
 }
 
 impl AppConfig {
@@ -80,6 +82,7 @@ impl AppConfig {
             bind,
             source,
             site,
+            generation: 0,
         })
     }
 }

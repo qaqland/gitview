@@ -75,12 +75,12 @@ pub async fn handler(
         .map_err(|e| e.with_path(&rev, &path))?;
 
     let plain = wants_plain_text(&headers);
-    let immutable = is_full_commit_hash(&repo_ctx.rev);
+    let immutable = plain && is_full_commit_hash(&repo_ctx.rev);
     let etag = weak_etag(
-        &state,
         if plain { "txt" } else { "html" },
         &repo_ctx.rev.commit_hash,
         None,
+        !plain,
     );
     if etag_matches(&headers, &etag) {
         return Ok(not_modified_response(&etag, immutable, true));

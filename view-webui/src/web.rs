@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
@@ -21,7 +20,6 @@ pub struct AppState {
     pub repo_port: SqliteRepository,
     pub git_port: GitRepository,
     pub config: Arc<ArcSwap<AppConfig>>,
-    config_generation: Arc<AtomicU64>,
 }
 
 impl AppState {
@@ -30,12 +28,7 @@ impl AppState {
             repo_port,
             git_port,
             config: Arc::new(ArcSwap::from_pointee(config)),
-            config_generation: Arc::new(AtomicU64::new(1)),
         }
-    }
-
-    pub fn config_generation(&self) -> u64 {
-        self.config_generation.load(Ordering::Relaxed)
     }
 
     /// Re-reads the configuration file; a broken one leaves the old settings in place.
@@ -63,10 +56,10 @@ impl AppState {
             next.database.clone_from(&old.database);
             next.bind.clone_from(&old.bind);
         }
+        next.generation = old.generation + 1;
         let next = Arc::new(next);
         self.config.store(Arc::clone(&next));
-        let generation = self.config_generation.fetch_add(1, Ordering::Relaxed) + 1;
-        tracing::info!(config = %next.source, generation, "configuration reloaded");
+        tracing::info!(config = %next.source, generation = next.generation, "configuration reloaded");
         self.warn_config_problems().await;
     }
 

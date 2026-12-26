@@ -81,8 +81,8 @@ pub async fn handler(
         .await
         .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
 
-    let immutable = is_full_commit_hash(&rev);
-    let etag = weak_etag(&state, format, &rev.commit_hash, None);
+    let immutable = format != "html" && is_full_commit_hash(&rev);
+    let etag = weak_etag(format, &rev.commit_hash, None, format == "html");
     if etag_matches(&headers, &etag) {
         return Ok(not_modified_response(&etag, immutable, false));
     }

@@ -71,10 +71,10 @@ pub async fn handler(
 
     let plain = wants_plain_text(&headers);
     let etag = weak_etag(
-        &state,
         if plain { "log-txt" } else { "log-html" },
         &repo_ctx.rev.commit_hash,
         query.after.as_deref(),
+        !plain,
     );
     if etag_matches(&headers, &etag) {
         return Ok(not_modified_response(&etag, false, true));

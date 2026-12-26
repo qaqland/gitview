@@ -52,10 +52,9 @@ pub async fn handler(
         .await
         .map_err(|e| e.with_path(&rev, &path))?;
 
-    let immutable = is_full_commit_hash(&ctx.rev);
-    let etag = weak_etag(&state, "blob", &ctx.rev.commit_hash, None);
+    let etag = weak_etag("blob", &ctx.rev.commit_hash, None, true);
     if etag_matches(&headers, &etag) {
-        return Ok(not_modified_response(&etag, immutable, false));
+        return Ok(not_modified_response(&etag, false, false));
     }
 
     let lookup = state
@@ -88,7 +87,7 @@ pub async fn handler(
 
     let html = render_blob_page(&ctx, &path, content).await?;
     let mut response = Html(html).into_response();
-    apply_cache_headers(&mut response, &etag, immutable, false);
+    apply_cache_headers(&mut response, &etag, false, false);
     Ok(response)
 }
 
@@ -103,10 +102,9 @@ pub async fn preview_handler(
         .await
         .map_err(|e| e.with_path(&rev, &path))?;
 
-    let immutable = is_full_commit_hash(&ctx.rev);
-    let etag = weak_etag(&state, "preview", &ctx.rev.commit_hash, None);
+    let etag = weak_etag("preview", &ctx.rev.commit_hash, None, true);
     if etag_matches(&headers, &etag) {
-        return Ok(not_modified_response(&etag, immutable, false));
+        return Ok(not_modified_response(&etag, false, false));
     }
 
     let lookup = state
@@ -145,7 +143,7 @@ pub async fn preview_handler(
 
     let html = render_preview_page(&ctx, &path, size, preview_html)?;
     let mut response = Html(html).into_response();
-    apply_cache_headers(&mut response, &etag, immutable, false);
+    apply_cache_headers(&mut response, &etag, false, false);
     Ok(response)
 }
 
@@ -214,7 +212,7 @@ pub async fn raw_blob(
         .map_err(|e| e.with_path(&rev, &path))?;
 
     let immutable = is_full_commit_hash(&ctx.rev);
-    let etag = weak_etag(&state, "raw", &ctx.rev.commit_hash, None);
+    let etag = weak_etag("raw", &ctx.rev.commit_hash, None, false);
     if etag_matches(&headers, &etag) {
         return Ok(not_modified_response(&etag, immutable, false));
     }
