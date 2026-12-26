@@ -35,6 +35,7 @@ fmt:
     clang-format -i view-index/view-index.c
     cargo fmt --manifest-path view-query/Cargo.toml
     cargo fmt --manifest-path view-webui/Cargo.toml
+    stylua .
     gofmt -w view-utils/genrepo view-utils/syncer
     prettier --write view-webui/static/*.css
     shfmt -w view-utils/set-version.sh
