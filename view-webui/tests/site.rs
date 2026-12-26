@@ -22,7 +22,7 @@ struct Site {
 impl Site {
     fn new(config: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let file = temp.path().join("gitview.toml");
+        let file = temp.path().join("gitview.lua");
         fs::write(&file, config).unwrap();
         let cli = Cli {
             config: Some(file),
@@ -79,33 +79,39 @@ async fn unpublished_repo_is_unavailable_until_publication() {
 
 #[tokio::test]
 async fn default_ref_branch_tag_and_fallback() {
-    let site = Site::new("[repos.refs]\ndefault-ref = \"branch-00001\"");
+    let site = Site::new(r#"repo "refs" { default_ref = "branch-00001" }"#);
     redirect(&site.app, "/refs", "/refs/-/tree/branch-00001").await;
 
-    site.reload("[repos.refs]\ndefault-ref = \"refs/tags/tag-00001\"")
+    site.reload(r#"repo "refs" { default_ref = "refs/tags/tag-00001" }"#)
         .await;
     redirect(&site.app, "/refs", "/refs/-/tree/tag/tag-00001").await;
 
-    site.reload("[repos.refs]\ndefault-ref = \"gone\"").await;
+    site.reload(r#"repo "refs" { default_ref = "gone" }"#).await;
     redirect(&site.app, "/refs", "/refs/-/tree/main").await;
 }
 
 #[tokio::test]
 async fn reload_keeps_the_old_configuration_on_error() {
-    let site = Site::new("[repos.paths]\ndescription = \"one\"");
+    let site = Site::new(r#"repo "paths" { description = "one" }"#);
     let description = || site.state.config.load().site.description("paths", || None);
     assert_eq!(description(), "one");
 
-    site.reload("[repos.paths]\ndescription = \"two\"").await;
+    site.reload(r#"repo "paths" { description = "two" }"#).await;
     assert_eq!(description(), "two");
 
-    site.reload("[repos.paths]\ndescripton = \"three\"").await;
+    site.reload(r#"repo "paths" { descripton = "three" }"#)
+        .await;
     assert_eq!(description(), "two");
 
     // bind needs a restart, but the rest of the file still applies.
     let bind = site.state.config.load().bind.clone();
-    site.reload("[server]\nbind = \"127.0.0.1:9\"\n[repos.paths]\ndescription = \"four\"")
-        .await;
+    site.reload(
+        r#"
+        server { bind = "127.0.0.1:9" }
+        repo "paths" { description = "four" }
+    "#,
+    )
+    .await;
     assert_eq!(site.state.config.load().bind, bind);
     assert_eq!(description(), "four");
 }

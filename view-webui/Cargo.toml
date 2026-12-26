@@ -20,6 +20,7 @@ getopts = "0.2"
 # Only local object reads; no SSH/HTTPS transports are needed.
 git2 = { version = "0.22", default-features = false }
 html-escape = "0.3"
+mlua = { version = "0.12", features = ["lua54", "serde"] }
 percent-encoding = "2"
 rusqlite = "0.43"
 serde = { version = "1", features = ["derive"] }
@@ -27,7 +28,6 @@ syntect = { version = "5.3", default-features = false, features = ["default-them
 thiserror = "2"
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
-toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 tower-http = { version = "0.7", features = ["normalize-path"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

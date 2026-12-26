@@ -40,12 +40,13 @@ impl AppState {
 
     /// Re-reads the configuration file; a broken one leaves the old settings in place.
     pub async fn reload(&self, cli: &Cli) {
+        if cli.config.is_none() {
+            return;
+        }
         let cli = cli.clone();
-        let mut next = match crate::runtime::spawn_blocking_io("config.reload", move || {
-            AppConfig::reload(&cli)
-        })
-        .await
-        {
+        let result =
+            crate::runtime::spawn_blocking_io("config.reload", move || AppConfig::load(&cli)).await;
+        let mut next = match result {
             Ok(Ok(next)) => next,
             Ok(Err(error)) => {
                 tracing::error!("reload failed, keeping the old configuration: {error:#}");
@@ -93,10 +94,10 @@ impl AppState {
                 Ok(false) => tracing::warn!(
                     repo = name,
                     default_ref = preferred,
-                    "configured default-ref does not exist"
+                    "configured default_ref does not exist"
                 ),
                 Err(error) => {
-                    tracing::warn!(%error, "cannot check configured default-refs");
+                    tracing::warn!(%error, "cannot check configured default refs");
                     return;
                 }
             }

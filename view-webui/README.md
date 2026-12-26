@@ -11,9 +11,16 @@ Point the server at an existing index:
 view-webui -t /path/to/view.db
 ```
 
-Then open <http://127.0.0.1:3000>. No configuration file is required; see
-[`../dogfooding/`](../dogfooding/) for the dogfooding example used at
-<https://view.qaq.land>, with every supported option documented inline.
+Then open <http://127.0.0.1:3000>. No configuration file is required.
+The server loads a Lua file only when you pass `-c FILE`. Use a trusted file:
+its contents run at startup and on `SIGHUP`. See
+[`dogfooding/config.lua`](../dogfooding/config.lua) for all supported options.
+Blocks are calls such as `server { ... }` and `repo "name" { ... }`; helper
+variables and functions must be `local`, and `require "a.b"` loads `a/b.lua`
+or `a/b/init.lua` next to the file.
+
+The database path comes from `-t`, then `server.database` in the configuration
+file, then `VIEW_DATABASE`, in that order.
 
 ## Diff limits
 

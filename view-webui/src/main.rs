@@ -24,12 +24,7 @@ const DEFAULT_LOG_FILTER: &str = "warn,app=info,view_webui=info";
 /// `None` when `-h` or `-v` already answered.
 fn parse_args() -> Result<Option<Cli>> {
     let mut opts = Options::new();
-    opts.optopt(
-        "c",
-        "",
-        "TOML configuration (or VIEW_CONFIG; default ./gitview.toml if present)",
-        "CONFIG",
-    );
+    opts.optopt("c", "", "Lua configuration file", "CONFIG");
     opts.optopt("t", "", "SQLite database (or VIEW_DATABASE)", "DB");
     opts.optopt("b", "", "Listen address (default 127.0.0.1:3000)", "ADDR");
     opts.optflag("h", "help", "Show this help");
@@ -51,10 +46,7 @@ fn parse_args() -> Result<Option<Cli>> {
         value => Some(value.context("VIEW_DATABASE")?),
     };
     Ok(Some(Cli {
-        config: matches
-            .opt_str("c")
-            .map(PathBuf::from)
-            .or_else(|| env::var_os("VIEW_CONFIG").map(PathBuf::from)),
+        config: matches.opt_str("c").map(PathBuf::from),
         database: matches.opt_str("t"),
         bind: matches.opt_str("b"),
         env_database,

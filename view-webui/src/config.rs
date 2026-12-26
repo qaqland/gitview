@@ -8,9 +8,16 @@ use axum::{
     middleware::Next,
     response::Response,
 };
+use mlua::{
+    AnyUserData, Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, StdLib, Table, Value,
+};
 use serde::Deserialize;
+use serde::de::{DeserializeOwned, Deserializer, Error as _, Visitor};
 
 use crate::web::AppState;
+
+const LUA_MEMORY_LIMIT: usize = 16 * 1024 * 1024;
+const LUA_MAX_INSTRUCTIONS: u32 = 1_000_000;
 
 /// Start-up arguments; everything else lives in the configuration file.
 #[derive(Clone, Debug, Default)]
@@ -50,18 +57,10 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn load(cli: &Cli) -> anyhow::Result<Self> {
-        // Only an implicit path may be absent at startup.
-        Self::read(cli, cli.config.is_none())
-    }
-
-    pub(crate) fn reload(cli: &Cli) -> anyhow::Result<Self> {
-        // A missing file on reload must not replace the active settings with defaults.
-        Self::read(cli, false)
-    }
-
-    fn read(cli: &Cli, allow_missing: bool) -> anyhow::Result<Self> {
-        let path = cli.config.as_deref().unwrap_or(Path::new("gitview.toml"));
-        let (site, source) = SiteConfig::read(path, allow_missing)?;
+        let (site, source) = match &cli.config {
+            Some(path) => (SiteConfig::read(path)?, ConfigSource::File(path.clone())),
+            None => (SiteConfig::default(), ConfigSource::Defaults),
+        };
         let server = &site.server;
         let database = cli
             .database
@@ -85,26 +84,24 @@ impl AppConfig {
     }
 }
 
-/// The configuration file. Keys are only accepted in the tables that define them.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+/// The configuration file. Keys are only accepted in the blocks that define them.
+#[derive(Clone, Debug, Default)]
 pub struct SiteConfig {
     server: ServerTable,
     site: SiteTable,
     repos: BTreeMap<String, RepoTable>,
-    #[serde(skip)]
     head_include_html: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(default, deny_unknown_fields)]
 struct ServerTable {
     database: Option<String>,
     bind: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(default, deny_unknown_fields)]
 struct SiteTable {
     title: Option<String>,
     description: String,
@@ -115,11 +112,9 @@ struct SiteTable {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawLink")]
 pub struct Link {
-    #[serde(deserialize_with = "link_label")]
     pub label: String,
-    #[serde(deserialize_with = "link_url")]
     pub url: String,
 }
 
@@ -129,17 +124,33 @@ impl Link {
     }
 }
 
-fn link_label<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
-    let label = String::deserialize(de)?;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLink {
+    label: String,
+    url: String,
+}
+
+impl TryFrom<RawLink> for Link {
+    type Error = String;
+
+    fn try_from(raw: RawLink) -> Result<Self, String> {
+        Ok(Self {
+            label: validate_link_label(raw.label)?,
+            url: validate_link_url(raw.url)?,
+        })
+    }
+}
+
+fn validate_link_label(label: String) -> Result<String, String> {
     if label.trim().is_empty() {
-        return Err(serde::de::Error::custom("link label is empty"));
+        return Err("link label is empty".to_string());
     }
     Ok(label)
 }
 
 /// Written verbatim into `href`, so only schemes that cannot run script.
-fn link_url<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
-    let url = String::deserialize(de)?;
+fn validate_link_url(url: String) -> Result<String, String> {
     // `//host` and `/\host` leave the site.
     let local = url
         .strip_prefix('/')
@@ -150,14 +161,14 @@ fn link_url<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error>
     if (local || external) && !url.contains(char::is_control) {
         Ok(url)
     } else {
-        Err(serde::de::Error::custom(format!(
+        Err(format!(
             "invalid URL {url:?}, expected http://, https://, mailto: or /path"
-        )))
+        ))
     }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(default, deny_unknown_fields)]
 struct RepoTable {
     description: Option<String>,
     default_ref: Option<RefName>,
@@ -165,8 +176,7 @@ struct RepoTable {
 }
 
 /// Written in KiB, held in bytes.
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(try_from = "i64")]
+#[derive(Clone, Copy, Debug)]
 struct KibiBytes(i64);
 
 impl TryFrom<i64> for KibiBytes {
@@ -177,6 +187,28 @@ impl TryFrom<i64> for KibiBytes {
             .checked_mul(1024)
             .map(Self)
             .ok_or_else(|| format!("size {value} is out of range"))
+    }
+}
+
+impl<'de> Deserialize<'de> for KibiBytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Integer;
+
+        impl Visitor<'_> for Integer {
+            type Value = i64;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an integer")
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<i64, E> {
+                Ok(value)
+            }
+        }
+
+        // mlua's `deserialize_i64` would also take 64.0.
+        let kib = deserializer.deserialize_any(Integer)?;
+        Self::try_from(kib).map_err(D::Error::custom)
     }
 }
 
@@ -206,16 +238,118 @@ impl TryFrom<String> for RefName {
     }
 }
 
-impl SiteConfig {
-    fn read(path: &Path, allow_missing: bool) -> anyhow::Result<(Self, ConfigSource)> {
-        let text = match std::fs::read_to_string(path) {
-            Err(err) if allow_missing && err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((Self::default(), ConfigSource::Defaults));
-            }
-            result => result.with_context(|| format!("cannot read {}", path.display()))?,
+fn resolve_module_path(base: &Path, name: &str) -> mlua::Result<PathBuf> {
+    if name.is_empty() {
+        return Err(mlua::Error::runtime("module name is empty"));
+    }
+    let mut rel = PathBuf::new();
+    for segment in name.split('.') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.contains(['/', '\\', '\0'])
+        {
+            return Err(mlua::Error::runtime(format!(
+                "invalid module name {name:?}"
+            )));
+        }
+        rel.push(segment);
+    }
+    let file_candidate = base.join(&rel).with_extension("lua");
+    if file_candidate.is_file() {
+        return Ok(file_candidate);
+    }
+    let init_candidate = base.join(&rel).join("init.lua");
+    if init_candidate.is_file() {
+        return Ok(init_candidate);
+    }
+    Err(mlua::Error::runtime(format!(
+        "module {name:?} not found (tried {} and {})",
+        file_candidate.display(),
+        init_candidate.display()
+    )))
+}
+
+fn sandbox() -> mlua::Result<Lua> {
+    let stdlib = StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH;
+    let lua = Lua::new_with(stdlib, LuaOptions::default())?;
+    lua.set_memory_limit(LUA_MEMORY_LIMIT)?;
+    lua.set_hook(
+        HookTriggers::new().every_nth_instruction(LUA_MAX_INSTRUCTIONS),
+        |_, _| Err(mlua::Error::runtime("config exceeded instruction limit")),
+    )?;
+    let globals = lua.globals();
+    for name in ["dofile", "loadfile", "load"] {
+        globals.set(name, Value::Nil)?;
+    }
+    Ok(lua)
+}
+
+/// Returns the block, or nil and the reason, for `config.lua` to raise at the caller.
+fn decoder<T: DeserializeOwned + 'static>(lua: &Lua) -> mlua::Result<Function> {
+    lua.create_function(|lua, value: Value| match lua.from_value::<T>(value) {
+        Ok(block) => Ok((Some(lua.create_any_userdata(block)?), None)),
+        Err(mlua::Error::DeserializeError(reason)) => Ok((None, Some(reason))),
+        Err(err) => Ok((None, Some(err.to_string()))),
+    })
+}
+
+fn take<T: 'static>(block: Option<AnyUserData>) -> mlua::Result<Option<T>> {
+    block.map(|block| block.take()).transpose()
+}
+
+/// Runs `text` and its modules through `config.lua`; nothing Lua outlives the call.
+fn collect(text: &str, name: &str, base: &Path) -> mlua::Result<SiteConfig> {
+    let lua = sandbox()?;
+    let decode = lua.create_table()?;
+    decode.set("server", decoder::<ServerTable>(&lua)?)?;
+    decode.set("site", decoder::<SiteTable>(&lua)?)?;
+    decode.set("repo", decoder::<RepoTable>(&lua)?)?;
+
+    let (text, name, base) = (text.to_owned(), format!("@{name}"), base.to_owned());
+    let load = lua.create_function(move |lua, (env, module): (Table, Option<String>)| {
+        let Some(module) = module else {
+            return lua
+                .load(&text)
+                .set_name(&name)
+                .set_environment(env)
+                .into_function();
         };
+        let path = resolve_module_path(&base, &module)?;
+        let src = std::fs::read_to_string(&path).map_err(|err| {
+            mlua::Error::runtime(format!("cannot read {}: {err}", path.display()))
+        })?;
+        lua.load(src)
+            .set_name(format!("@{}", path.display()))
+            .set_environment(env)
+            .into_function()
+    })?;
+
+    let collect: Function = lua
+        .load(include_str!("config.lua"))
+        .set_name("=view-webui/src/config.lua")
+        .eval()?;
+    let config: Table = collect.call((decode, load))?;
+    let mut repos = BTreeMap::new();
+    for pair in config.get::<Table>("repos")?.pairs::<String, AnyUserData>() {
+        let (name, block) = pair?;
+        repos.insert(name, block.take()?);
+    }
+    Ok(SiteConfig {
+        server: take(config.get("server")?)?.unwrap_or_default(),
+        site: take(config.get("site")?)?.unwrap_or_default(),
+        repos,
+        head_include_html: String::new(),
+    })
+}
+
+impl SiteConfig {
+    fn read(path: &Path) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
         let base = path.parent().unwrap_or(Path::new(""));
-        let mut config = Self::parse(&text, base)
+        let name = path.display().to_string();
+        let mut config = Self::parse(&text, &name, base)
             .with_context(|| format!("invalid config {}", path.display()))?;
         if let Some(include) = config.site.head_include.as_deref() {
             let html = std::fs::read_to_string(include)
@@ -224,12 +358,12 @@ impl SiteConfig {
                 config.head_include_html = html.trim_matches(['\r', '\n']).to_string();
             }
         }
-        Ok((config, ConfigSource::File(path.to_path_buf())))
+        Ok(config)
     }
 
     /// Relative paths in the file are relative to `base`, the file's directory.
-    fn parse(text: &str, base: &Path) -> anyhow::Result<Self> {
-        let mut config: Self = toml::from_str(text)?;
+    fn parse(text: &str, name: &str, base: &Path) -> anyhow::Result<Self> {
+        let mut config = collect(text, name, base).map_err(|err| anyhow::anyhow!("{err}"))?;
         if let Some(database) = &mut config.server.database {
             // Both halves are UTF-8 unless the directory itself is not.
             *database = base
@@ -334,17 +468,17 @@ mod tests {
     use super::*;
 
     fn parse(text: &str) -> SiteConfig {
-        SiteConfig::parse(text, Path::new("/etc/gitview")).unwrap()
+        SiteConfig::parse(text, "gitview.lua", Path::new("/etc/gitview")).unwrap()
     }
 
     fn parse_error(text: &str) -> String {
-        let error = SiteConfig::parse(text, Path::new("")).unwrap_err();
+        let error = SiteConfig::parse(text, "gitview.lua", Path::new("")).unwrap_err();
         format!("{error:#}")
     }
 
     fn load(text: &str, mut cli: Cli) -> anyhow::Result<AppConfig> {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("gitview.toml");
+        let path = dir.path().join("gitview.lua");
         std::fs::write(&path, text).unwrap();
         cli.config = Some(path);
         AppConfig::load(&cli)
@@ -373,7 +507,7 @@ mod tests {
             bind: Some("127.0.0.1:2".to_string()),
             ..env.clone()
         };
-        let file = "[server]\ndatabase = \"/file.db\"\nbind = \"127.0.0.1:1\"";
+        let file = r#"server { database = "/file.db", bind = "127.0.0.1:1" }"#;
         for (text, cli, database, bind) in [
             (file, args, "cli.db", "127.0.0.1:2"),
             (file, env.clone(), "/file.db", "127.0.0.1:1"),
@@ -389,15 +523,20 @@ mod tests {
 
     #[test]
     fn highlight_size_limit_is_in_kib() {
-        let config = parse("[site]\nhighlight-size-limit = 1");
+        let config = parse("site { highlight_size_limit = 1 }");
         assert_eq!(config.highlight_size_limit(), 1024);
-        let config = parse("[site]\nhighlight-size-limit = -1");
+        let config = parse("site { highlight_size_limit = -1 }");
         assert!(config.highlight_size_limit() < 0);
     }
 
     #[test]
     fn relative_paths_start_at_the_file() {
-        let config = parse("[server]\ndatabase = \"view.db\"\n[site]\nreadme = \"README.md\"");
+        let config = parse(
+            r#"
+            server { database = "view.db" }
+            site { readme = "README.md" }
+        "#,
+        );
         assert_eq!(
             config.server.database.as_deref(),
             Some("/etc/gitview/view.db")
@@ -408,26 +547,24 @@ mod tests {
     #[test]
     fn errors_name_the_line() {
         for text in [
-            "[site]\ntitel = \"x\"",
-            "[site]\ntitle = 1",
-            "[repos.\"x\"]\nhomepage = \"https://example.org\"",
-            "[repos.\"x\"]\nclone-url = \"https://example.org/x.git\"",
-            "[[repos.\"x\".links]]\nurl = \"javascript:alert(1)\"\nlabel = \"x\"",
-            "[repos.\"x\"]\ndefault-ref = \"refs/notes/x\"",
-            "[repos.\"x\"]\ndefault-ref = \"\"",
-            "[repos.\"x\"]\ndefault-ref = \"refs/tags/\"",
-            "[site]\nhighlight-size-limit = 9223372036854775807",
-            "[server]\nreadme = \"README.md\"",
-            "[repos.\"x\"]\n[repos.\"x\"]",
-            "[[site.links]]\nurl = \"javascript:alert(1)\"\nlabel = \"x\"",
-            "[[site.links]]\nlabel = \"\"\nurl = \"/\"",
-            "[[site.links]]\nhref = \"/y\"",
+            "-- line 1\nsite { titel = \"x\" }",
+            "-- line 1\nsite { title = 1 }",
+            "-- line 1\nrepo \"x\" { homepage = \"https://example.org\" }",
+            "-- line 1\nrepo \"x\" { clone_url = \"https://example.org/x.git\" }",
+            "-- line 1\nrepo \"x\" { links = { { url = \"javascript:alert(1)\", label = \"x\" } } }",
+            "-- line 1\nrepo \"x\" { default_ref = \"refs/notes/x\" }",
+            "-- line 1\nrepo \"x\" { default_ref = \"\" }",
+            "-- line 1\nrepo \"x\" { default_ref = \"refs/tags/\" }",
+            "-- line 1\nsite { highlight_size_limit = 9223372036854775807 }",
+            "-- line 1\nserver { readme = \"README.md\" }",
+            "repo \"x\" {}\nrepo \"x\" {}",
+            "-- line 1\nsite { links = { { url = \"javascript:alert(1)\", label = \"x\" } } }",
+            "-- line 1\nsite { links = { { label = \"\", url = \"/\" } } }",
+            "-- line 1\nsite { links = { { href = \"/y\" } } }",
         ] {
             let error = parse_error(text);
-            assert!(error.contains("line 2"), "{text}: {error}");
+            assert!(error.contains("gitview.lua:2:"), "{text}: {error}");
         }
-        // An unquoted dot nests tables instead of naming "foo.bar".
-        parse_error("[repos.foo.bar]\ndescription = \"x\"");
     }
 
     #[test]
@@ -439,7 +576,9 @@ mod tests {
             "/linux",
             "/",
         ] {
-            let config = parse(&format!("[[site.links]]\nlabel = \"x\"\nurl = {url:?}"));
+            let config = parse(&format!(
+                "site {{ links = {{ {{ label = \"x\", url = {url:?} }} }} }}"
+            ));
             assert_eq!(config.links()[0].url, url);
         }
         for url in [
@@ -451,10 +590,10 @@ mod tests {
             "/a\tb",
             "",
         ] {
-            let text = format!("[[site.links]]\nlabel = \"x\"\nurl = {url:?}");
+            let text = format!("site {{ links = {{ {{ label = \"x\", url = {url:?} }} }} }}");
             assert!(parse_error(&text).contains("invalid URL"), "{url}");
         }
-        let error = parse_error("[[site.links]]\nlabel = \" \"\nurl = \"/\"");
+        let error = parse_error(r#"site { links = { { label = " ", url = "/" } } }"#);
         assert!(error.contains("label is empty"), "{error}");
     }
 
@@ -463,10 +602,8 @@ mod tests {
         let own = || Some("own".to_string());
         let config = parse(
             r#"
-            [repos."x"]
-            description = "repo"
-            [repos."blank"]
-            description = ""
+            repo "x" { description = "repo" }
+            repo "blank" { description = "" }
         "#,
         );
         assert_eq!(config.description("x", own), "repo");
@@ -479,12 +616,9 @@ mod tests {
     fn default_ref_is_a_full_name() {
         let config = parse(
             r#"
-            [repos."branch"]
-            default-ref = "feature/x"
-            [repos."full"]
-            default-ref = "refs/heads/main"
-            [repos."tag"]
-            default-ref = "refs/tags/v1.0"
+            repo "branch" { default_ref = "feature/x" }
+            repo "full" { default_ref = "refs/heads/main" }
+            repo "tag" { default_ref = "refs/tags/v1.0" }
         "#,
         );
         assert_eq!(config.default_ref("branch"), Some("refs/heads/feature/x"));
@@ -497,17 +631,18 @@ mod tests {
     fn repo_links_and_quoted_names() {
         let config = parse(
             r#"
-            [[site.links]]
-            label = "Site"
-            url = "https://site.example.org"
+            site {
+                links = {
+                    { label = "Site", url = "https://site.example.org" },
+                },
+            }
 
-            [[repos."我的 笔记".links]]
-            label = "Homepage"
-            url = "https://example.org"
-
-            [[repos."我的 笔记".links]]
-            label = "Issues"
-            url = "/issues"
+            repo "我的 笔记" {
+                links = {
+                    { label = "Homepage", url = "https://example.org" },
+                    { label = "Issues", url = "/issues" },
+                },
+            }
         "#,
         );
         assert_eq!(config.links().len(), 1);

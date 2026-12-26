@@ -3,7 +3,7 @@
 name="${RC_SVCNAME}"
 supervisor=supervise-daemon
 command="/usr/local/bin/view-webui"
-command_args="-c /etc/gitview/config.toml -t /var/lib/git/view.db"
+command_args="-c /etc/gitview/config.lua -t /var/lib/git/view.db"
 command_user="git:git"
 directory="/var/lib/git"
 pidfile="/run/${RC_SVCNAME}.pid"

@@ -31,7 +31,7 @@ install -d -m 0750 -o root -g git /etc/gitview
 install -d -m 0750 -o git -g git /var/lib/git
 install -Dm755 "$dir/gitview.initd" /etc/init.d/gitview
 
-for file in config.toml README.md; do
+for file in config.lua README.md; do
 	dest="/etc/gitview/$file"
 	if [ ! -e "$dest" ]; then
 		install -Dm640 -o root -g git "$dir/$file" "$dest"
