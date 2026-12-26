@@ -14,8 +14,6 @@ site {
   -- Markdown file shown below the repository list
   readme = "README.md",
   -- head_include = "head.html", -- raw HTML injected before </head> (e.g. analytics)
-  -- KiB; 0 disables
-  highlight_size_limit = 64,
   -- Optional links shown in order in the homepage header (http/https, mailto, or /path).
   links = {
     { label = "source", url = "https://github.com/qaqland/gitview" },

@@ -18,6 +18,7 @@ const THEME_NAME: &str = "InspiredGitHub";
 /// so both are covered by `theme_css()`.
 pub const CLASS_STYLE: ClassStyle = ClassStyle::SpacedPrefixed { prefix: "syn-" };
 
+pub const MAX_HIGHLIGHT_BYTES: usize = 256 * 1024;
 pub const MAX_HIGHLIGHT_LINE_CHARS: usize = 2000;
 const MAX_MARKDOWN_BLOCK_BYTES: usize = 64 * 1024;
 
@@ -58,12 +59,6 @@ pub fn comrak_adapter() -> &'static MarkdownHighlighter {
 pub fn warmup() {
     let _ = theme_css();
     let _ = syntax_set();
-}
-
-/// Whether a blob of `size` bytes should be highlighted under the configured
-/// `limit`: 0 disables highlighting, negative values always highlight.
-pub fn within_size_limit(size: usize, limit: i64) -> bool {
-    limit < 0 || (limit > 0 && size <= limit as usize)
 }
 
 fn line_too_long(line: &str) -> bool {

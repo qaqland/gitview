@@ -12,7 +12,7 @@ use mlua::{
     AnyUserData, Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, StdLib, Table, Value,
 };
 use serde::Deserialize;
-use serde::de::{DeserializeOwned, Deserializer, Error as _, Visitor};
+use serde::de::DeserializeOwned;
 
 use crate::web::AppState;
 
@@ -108,7 +108,6 @@ struct SiteTable {
     readme: Option<PathBuf>,
     head_include: Option<PathBuf>,
     links: Vec<Link>,
-    highlight_size_limit: Option<KibiBytes>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -173,43 +172,6 @@ struct RepoTable {
     description: Option<String>,
     default_ref: Option<RefName>,
     links: Vec<Link>,
-}
-
-/// Written in KiB, held in bytes.
-#[derive(Clone, Copy, Debug)]
-struct KibiBytes(i64);
-
-impl TryFrom<i64> for KibiBytes {
-    type Error = String;
-
-    fn try_from(value: i64) -> Result<Self, String> {
-        value
-            .checked_mul(1024)
-            .map(Self)
-            .ok_or_else(|| format!("size {value} is out of range"))
-    }
-}
-
-impl<'de> Deserialize<'de> for KibiBytes {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Integer;
-
-        impl Visitor<'_> for Integer {
-            type Value = i64;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("an integer")
-            }
-
-            fn visit_i64<E>(self, value: i64) -> Result<i64, E> {
-                Ok(value)
-            }
-        }
-
-        // mlua's `deserialize_i64` would also take 64.0.
-        let kib = deserializer.deserialize_any(Integer)?;
-        Self::try_from(kib).map_err(D::Error::custom)
-    }
 }
 
 /// A full `refs/heads/` or `refs/tags/` name; short names mean branches.
@@ -403,13 +365,6 @@ impl SiteConfig {
         &self.site.links
     }
 
-    /// In bytes. 0 disables highlighting, negative always highlights.
-    pub fn highlight_size_limit(&self) -> i64 {
-        self.site
-            .highlight_size_limit
-            .map_or(64 * 1024, |limit| limit.0)
-    }
-
     pub fn has_explicit_description(&self, repo: &str) -> bool {
         self.repos
             .get(repo)
@@ -489,7 +444,6 @@ mod tests {
         let site = parse("");
         assert_eq!(site.title(), "projects");
         assert_eq!(site.readme(), None);
-        assert_eq!(site.highlight_size_limit(), 64 * 1024);
         assert_eq!(site.description("x", || None), "");
         assert_eq!(site.default_ref("x"), None);
         assert!(site.links().is_empty());
@@ -522,14 +476,6 @@ mod tests {
     }
 
     #[test]
-    fn highlight_size_limit_is_in_kib() {
-        let config = parse("site { highlight_size_limit = 1 }");
-        assert_eq!(config.highlight_size_limit(), 1024);
-        let config = parse("site { highlight_size_limit = -1 }");
-        assert!(config.highlight_size_limit() < 0);
-    }
-
-    #[test]
     fn relative_paths_start_at_the_file() {
         let config = parse(
             r#"
@@ -555,7 +501,6 @@ mod tests {
             "-- line 1\nrepo \"x\" { default_ref = \"refs/notes/x\" }",
             "-- line 1\nrepo \"x\" { default_ref = \"\" }",
             "-- line 1\nrepo \"x\" { default_ref = \"refs/tags/\" }",
-            "-- line 1\nsite { highlight_size_limit = 9223372036854775807 }",
             "-- line 1\nserver { readme = \"README.md\" }",
             "repo \"x\" {}\nrepo \"x\" {}",
             "-- line 1\nsite { links = { { url = \"javascript:alert(1)\", label = \"x\" } } }",
