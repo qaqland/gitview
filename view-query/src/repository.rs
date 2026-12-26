@@ -132,7 +132,7 @@ pub fn list_repositories_with_head_time<'a>(
 }
 
 /// Position in a ref list: the last returned ref's time and show name.
-/// Text form is `TIME:NAME`; Git forbids `:` in ref names.
+/// Text form is `TIME.NAME`; `TIME` never contains `.`, so `NAME` may.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefCursor {
     pub time: i64,
@@ -141,7 +141,7 @@ pub struct RefCursor {
 
 impl std::fmt::Display for RefCursor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}", self.time, self.show_name)
+        write!(f, "{}.{}", self.time, self.show_name)
     }
 }
 
@@ -149,7 +149,7 @@ impl std::str::FromStr for RefCursor {
     type Err = QueryError;
 
     fn from_str(s: &str) -> Result<Self> {
-        let (time, name) = s.split_once(':').ok_or(QueryError::InvalidRefCursor)?;
+        let (time, name) = s.split_once('.').ok_or(QueryError::InvalidRefCursor)?;
         let time = time.parse().map_err(|_| QueryError::InvalidRefCursor)?;
         if name.is_empty() {
             return Err(QueryError::InvalidRefCursor);
