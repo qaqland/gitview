@@ -39,12 +39,10 @@ enum PathView<'a> {
 }
 
 impl PathView<'_> {
-    fn op(self) -> &'static str {
+    fn crumb_op(self) -> &'static str {
         match self {
-            Self::Tree { .. } => "tree",
-            Self::Blob { .. } => "blob",
-            Self::Preview => "preview",
             Self::Log { .. } => "log",
+            Self::Tree { .. } | Self::Blob { .. } | Self::Preview => "tree",
         }
     }
 
@@ -128,8 +126,8 @@ struct RepoIdentity {
 #[derive(Clone)]
 struct PathCrumb {
     label: String,
-    href: String,
-    current: bool,
+    /// `None` renders as `aria-current="location"`.
+    href: Option<String>,
     mid: bool,
 }
 
@@ -769,6 +767,7 @@ fn path_header(
             _ => None,
         }
     } else {
+        let crumb_op = view.crumb_op();
         let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
         let mut current = String::new();
         let mut segments = Vec::with_capacity(parts.len());
@@ -778,17 +777,9 @@ fn path_header(
             }
             current.push_str(part);
             let last = idx + 1 == parts.len();
-            let op = if matches!(view, PathView::Log { .. }) {
-                "log"
-            } else if last {
-                view.op()
-            } else {
-                "tree"
-            };
             segments.push(PathCrumb {
                 label: (*part).to_string(),
-                href: path_route(repo, op, rev_input, &current),
-                current: last,
+                href: (!last).then(|| path_route(repo, crumb_op, rev_input, &current)),
                 mid: false,
             });
         }
@@ -801,7 +792,7 @@ fn path_header(
         }
         Some(HeaderContext::Path(PathContext {
             root_label: repo.to_string(),
-            root_href: rev_root_href.clone(),
+            root_href: path_route(repo, crumb_op, rev_input, ""),
             segments,
             ellipsis,
         }))

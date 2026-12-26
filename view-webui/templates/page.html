@@ -53,10 +53,10 @@
         {%- endif -%}
         {%- for seg in path.segments -%}
         <li{% if seg.mid %} class="crumb-mid"{% endif %}><span class="sep">/</span><wbr>
-          {%- if seg.current -%}
-          <span class="current" aria-current="location">{{ seg.label }}</span>
+          {%- if let Some(href) = seg.href -%}
+          <a href="{{ href }}">{{ seg.label }}</a>
           {%- else -%}
-          <a href="{{ seg.href }}">{{ seg.label }}</a>
+          <span class="current" aria-current="location">{{ seg.label }}</span>
           {%- endif -%}
         </li>
         {%- endfor %}
