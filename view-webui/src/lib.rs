@@ -8,6 +8,7 @@ pub mod linkify;
 pub mod markdown;
 pub mod page;
 pub mod runtime;
+pub mod tracker;
 pub mod url;
 pub mod web;
 

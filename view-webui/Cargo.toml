@@ -23,6 +23,8 @@ html-escape = "0.3"
 linkify = "0.12"
 mlua = { version = "0.12", features = ["lua54", "serde"] }
 percent-encoding = "2"
+regex = "1"
+regex-syntax = "0.8"
 rusqlite = "0.43"
 serde = { version = "1", features = ["derive"] }
 syntect = { version = "5.3", default-features = false, features = ["default-themes", "html", "regex-onig"] }

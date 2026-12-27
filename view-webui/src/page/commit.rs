@@ -9,6 +9,7 @@ use super::{
     Layout, PageFrame, apply_cache_headers, etag_matches, is_full_commit_hash,
     not_modified_response, require_repo, weak_etag,
 };
+use crate::config;
 use crate::data::{
     CommitDiffView, CommitInfo, DiffLineKind, DiffLineStats, DiffTruncation, FileDiffNotice,
     GitPort, LineStats, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
@@ -213,8 +214,10 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
             }
         })
         .collect();
+    let config = config::current();
+    let tracker = config.site.tracker(repo);
     let mut budget = Budget::new();
-    let subject_parts = linkify::linkify(&c.subject, &mut budget);
+    let subject_parts = linkify::linkify(&c.subject, tracker, &mut budget);
     let body = c
         .message
         .split_once('\n')
@@ -223,7 +226,7 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
     let message_parts = if body.is_empty() {
         Vec::new()
     } else {
-        linkify::linkify(body, &mut budget)
+        linkify::linkify(body, tracker, &mut budget)
     };
     super::render(&CommitTemplate {
         layout,

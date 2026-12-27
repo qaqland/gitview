@@ -14,6 +14,7 @@ use mlua::{
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::tracker::Tracker;
 use crate::web::AppState;
 
 const LUA_MEMORY_LIMIT: usize = 16 * 1024 * 1024;
@@ -175,6 +176,7 @@ struct RepoTable {
     description: Option<String>,
     default_ref: Option<RefName>,
     links: Vec<Link>,
+    tracker: Option<Tracker>,
 }
 
 /// A full `refs/heads/` or `refs/tags/` name; short names mean branches.
@@ -327,7 +329,7 @@ impl SiteConfig {
     }
 
     /// Relative paths in the file are relative to `base`, the file's directory.
-    fn parse(text: &str, name: &str, base: &Path) -> anyhow::Result<Self> {
+    pub(crate) fn parse(text: &str, name: &str, base: &Path) -> anyhow::Result<Self> {
         let mut config = collect(text, name, base).map_err(|err| anyhow::anyhow!("{err}"))?;
         if let Some(database) = &mut config.server.database {
             // Both halves are UTF-8 unless the directory itself is not.
@@ -394,6 +396,10 @@ impl SiteConfig {
         self.repos
             .get(repo)
             .map_or(&[], |table| table.links.as_slice())
+    }
+
+    pub(crate) fn tracker(&self, repo: &str) -> Option<&Tracker> {
+        self.repos.get(repo)?.tracker.as_ref()
     }
 
     pub fn repo_names(&self) -> impl Iterator<Item = &str> {
@@ -600,5 +606,85 @@ mod tests {
         assert_eq!(config.repo_links("我的 笔记")[1].label, "Issues");
         assert_eq!(config.repo_links("我的 笔记")[1].url, "/issues");
         assert!(config.repo_links("a.b").is_empty());
+    }
+
+    #[test]
+    fn tracker_custom_rules_and_require_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let trackers = dir.path().join("trackers");
+        std::fs::create_dir(&trackers).unwrap();
+        std::fs::write(
+            trackers.join("bar.lua"),
+            r#"
+            return {
+                {
+                    span = [[(?i)closes:[ \t]*#[0-9]+]],
+                    token = [[#(?P<id>[0-9]+)]],
+                    url = "https://bugs.example.org/${id}",
+                },
+            }
+            "#,
+        )
+        .unwrap();
+        let cfg = SiteConfig::parse(
+            r#"
+            repo "bar" { tracker = require("trackers.bar") }
+            "#,
+            "gitview.lua",
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(cfg.tracker("bar").unwrap().len(), 1);
+        assert!(cfg.tracker("other").is_none());
+    }
+
+    #[test]
+    fn tracker_config_errors_and_per_repo_rule_limit() {
+        let cases = [
+            (
+                r#"repo "x" { tracker = 123 }"#,
+                r#"repo "x".tracker: expected a list of tracker rules, got number"#,
+            ),
+            (
+                r#"repo "x" { tracker = { [2] = { token = "a", url = "https://example.org/$0" } } }"#,
+                "sparse list, missing index 1",
+            ),
+            (
+                r#"repo "x" { tracker = { { token = "a", url = "https://example.org/$0", extra = 1 } } }"#,
+                "tracker[1]:",
+            ),
+            (
+                r#"repo "x" { tracker = { { token = "[", url = "https://example.org/$0" } } }"#,
+                "tracker[1].token:",
+            ),
+            (
+                r#"repo "x" { tracker = { { token = "a", url = "https://example.org/$1" } } }"#,
+                "tracker[1].url: capture group $1 does not exist",
+            ),
+        ];
+        for (src, needle) in cases {
+            let err = parse_error(&format!("\n{src}"));
+            assert!(err.contains("gitview.lua:2:"), "{src} -> {err}");
+            assert!(err.contains(needle), "{src} -> {err}");
+        }
+
+        let eight = r#"
+            local rules = {}
+            for i = 1, 8 do
+                rules[i] = { token = "T" .. i .. "-([0-9]+)", url = "https://example.org/$1" }
+            end
+            repo "ok" { tracker = rules }
+        "#;
+        assert_eq!(parse(eight).tracker("ok").unwrap().len(), 8);
+
+        let nine = r#"
+            local rules = {}
+            for i = 1, 9 do
+                rules[i] = { token = "T" .. i .. "-([0-9]+)", url = "https://example.org/$1" }
+            end
+            repo "too-many" { tracker = rules }
+        "#;
+        let err = parse_error(nine);
+        assert!(err.contains("too many rules (limit 8)"), "{err}");
     }
 }

@@ -1,11 +1,16 @@
 //! Extracts clickable links from commit message text without generating HTML.
 
+use std::cmp::Reverse;
+
 use ::linkify::{LinkFinder, LinkKind};
+
+use crate::tracker::{Rule, Tracker};
 
 const MAX_SCAN_BYTES: usize = 64 * 1024;
 const MAX_LINKS: usize = 128;
 const MAX_URL_LEN: usize = 2048;
 const MAX_CANDIDATE_SCANS: usize = 1024;
+const MAX_CROSS_REPO_LOOKBACK: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fragment<'a> {
@@ -69,9 +74,20 @@ struct Span {
     href: String,
 }
 
+struct TrackerCandidate {
+    start: usize,
+    end: usize,
+    rule_idx: usize,
+    href: String,
+}
+
 /// Splits `text` into plain text and clickable link fragments while preserving
-/// every byte of the original text.
-pub fn linkify<'a>(text: &'a str, budget: &mut Budget) -> Vec<Fragment<'a>> {
+/// every byte of the original text. Bare URLs take precedence over tracker rules.
+pub fn linkify<'a>(
+    text: &'a str,
+    tracker: Option<&Tracker>,
+    budget: &mut Budget,
+) -> Vec<Fragment<'a>> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -80,7 +96,18 @@ pub fn linkify<'a>(text: &'a str, budget: &mut Budget) -> Vec<Fragment<'a>> {
         return vec![Fragment::Text(text)];
     }
 
-    let spans = find_bare_urls(text, scan_limit, budget);
+    let mut spans = find_bare_urls(text, scan_limit, budget);
+    if let Some(tracker) = tracker
+        && !tracker.rules().is_empty()
+        && budget.has_capacity()
+    {
+        let tracker_spans = TrackerScanner::new(text, scan_limit, &spans, budget).run(tracker);
+        if !tracker_spans.is_empty() {
+            spans.extend(tracker_spans);
+            spans.sort_by_key(|s| s.start);
+        }
+    }
+
     if spans.is_empty() {
         return vec![Fragment::Text(text)];
     }
@@ -137,6 +164,174 @@ fn find_bare_urls(text: &str, scan_limit: usize, budget: &mut Budget) -> Vec<Spa
     spans
 }
 
+struct TrackerScanner<'a> {
+    text: &'a str,
+    scan_limit: usize,
+    claimed: &'a [Span],
+    budget: &'a mut Budget,
+    max_per_rule: usize,
+    candidates: Vec<TrackerCandidate>,
+}
+
+impl<'a> TrackerScanner<'a> {
+    fn new(text: &'a str, scan_limit: usize, claimed: &'a [Span], budget: &'a mut Budget) -> Self {
+        let max_per_rule = budget.remaining_links;
+        Self {
+            text,
+            scan_limit,
+            claimed,
+            budget,
+            max_per_rule,
+            candidates: Vec::new(),
+        }
+    }
+
+    fn run(mut self, tracker: &Tracker) -> Vec<Span> {
+        let prefix = &self.text[..self.scan_limit];
+        'rules: for (rule_idx, rule) in tracker.rules().iter().enumerate() {
+            let mut rule_candidates = 0usize;
+            if let Some(span_re) = &rule.span {
+                for span_match in span_re.find_iter(prefix) {
+                    if !self.budget.consume_scan() {
+                        break 'rules;
+                    }
+                    if span_match.is_empty()
+                        || !has_left_ascii_boundary(self.text, span_match.start())
+                    {
+                        continue;
+                    }
+                    if !self.scan_tokens(
+                        span_match.start(),
+                        span_match.end(),
+                        rule_idx,
+                        rule,
+                        &mut rule_candidates,
+                    ) {
+                        break 'rules;
+                    }
+                    if rule_candidates >= self.max_per_rule {
+                        break;
+                    }
+                }
+            } else if !self.scan_tokens(0, self.scan_limit, rule_idx, rule, &mut rule_candidates) {
+                break 'rules;
+            }
+        }
+
+        if self.candidates.is_empty() {
+            return Vec::new();
+        }
+
+        // Earliest start wins; ties prefer the longest match, then rule declaration order.
+        self.candidates
+            .sort_by_key(|c| (c.start, Reverse(c.end), c.rule_idx));
+        let mut accepted = Vec::new();
+        let mut last_end = 0;
+        for cand in self.candidates {
+            if cand.start < last_end {
+                continue;
+            }
+            if !self.budget.take_link() {
+                break;
+            }
+            last_end = cand.end;
+            accepted.push(Span {
+                start: cand.start,
+                end: cand.end,
+                href: cand.href,
+            });
+        }
+        accepted
+    }
+
+    /// Returns `false` when the global scan budget is exhausted.
+    fn scan_tokens(
+        &mut self,
+        range_start: usize,
+        range_end: usize,
+        rule_idx: usize,
+        rule: &Rule,
+        rule_candidates: &mut usize,
+    ) -> bool {
+        let slice = &self.text[range_start..range_end];
+        for caps in rule.token.captures_iter(slice) {
+            if !self.budget.consume_scan() {
+                return false;
+            }
+            let Some(whole) = caps.get(0) else {
+                continue;
+            };
+            let start = range_start + whole.start();
+            let end = range_start + whole.end();
+            if start == end {
+                continue;
+            }
+            // Drop any match touching a truncated scan boundary to avoid emitting half a link.
+            if end == self.scan_limit && self.scan_limit < self.text.len() {
+                continue;
+            }
+            if overlaps_sorted(self.claimed, start, end) {
+                continue;
+            }
+            if !has_left_ascii_boundary(self.text, start)
+                || !has_right_ascii_boundary(self.text, end)
+            {
+                continue;
+            }
+            if is_cross_repo_prefix(self.text, start, &self.text[start..end]) {
+                continue;
+            }
+            let Some(href) = rule.render_url(&caps) else {
+                continue;
+            };
+            self.candidates.push(TrackerCandidate {
+                start,
+                end,
+                rule_idx,
+                href,
+            });
+            *rule_candidates += 1;
+            if *rule_candidates >= self.max_per_rule {
+                break;
+            }
+        }
+        true
+    }
+}
+
+fn overlaps_sorted(spans: &[Span], start: usize, end: usize) -> bool {
+    let idx = spans.partition_point(|s| s.end <= start);
+    spans.get(idx).is_some_and(|s| s.start < end)
+}
+
+/// Catches cross-repository references whose repo prefix ends in a non-identifier
+/// separator before `#`/`!`, such as `other/repo-#123`, `other/repo.#123`, or
+/// `other/repo-!45` (`other/repo#123` is already rejected by `has_left_ascii_boundary`).
+fn is_cross_repo_prefix(text: &str, start: usize, token: &str) -> bool {
+    if !token.starts_with(['#', '!']) || start == 0 {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let lower = start.saturating_sub(MAX_CROSS_REPO_LOOKBACK);
+    let mut pos = start;
+    while pos > lower && is_repo_prefix_byte(bytes[pos - 1]) {
+        pos -= 1;
+    }
+    let run = &bytes[pos..start];
+    let Some(slash) = run.iter().position(|&b| b == b'/') else {
+        return false;
+    };
+    slash > 0 && is_ascii_ident_byte(run[slash - 1])
+}
+
+fn is_repo_prefix_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-')
+}
+
+fn is_ascii_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
 fn validate_bare_url(candidate: &str) -> Option<String> {
     if candidate.contains(char::is_control) {
         return None;
@@ -166,6 +361,13 @@ fn has_left_ascii_boundary(text: &str, start: usize) -> bool {
         .is_none_or(|ch| !is_ascii_ident(ch))
 }
 
+fn has_right_ascii_boundary(text: &str, end: usize) -> bool {
+    text[end..]
+        .chars()
+        .next()
+        .is_none_or(|ch| !is_ascii_ident(ch))
+}
+
 fn floor_char_boundary(s: &str, mut index: usize) -> usize {
     if index >= s.len() {
         return s.len();
@@ -180,19 +382,26 @@ fn floor_char_boundary(s: &str, mut index: usize) -> usize {
 mod tests {
     use super::*;
 
-    fn extract(text: &str) -> Vec<Fragment<'_>> {
+    fn extract<'a>(text: &'a str, tracker: Option<&Tracker>) -> Vec<Fragment<'a>> {
         let mut budget = Budget::new();
-        linkify(text, &mut budget)
+        linkify(text, tracker, &mut budget)
     }
 
-    fn links(text: &str) -> Vec<(&str, String)> {
-        extract(text)
+    fn links<'a>(text: &'a str, tracker: Option<&Tracker>) -> Vec<(&'a str, String)> {
+        extract(text, tracker)
             .into_iter()
             .filter_map(|frag| match frag {
                 Fragment::Link { text, href } => Some((text, href)),
                 Fragment::Text(_) => None,
             })
             .collect()
+    }
+
+    fn tracker_from_lua(lua_rules: &str) -> Tracker {
+        let src = format!(r#"repo "r" {{ tracker = {lua_rules} }}"#);
+        let cfg =
+            crate::config::SiteConfig::parse(&src, "test.lua", std::path::Path::new("")).unwrap();
+        cfg.tracker("r").unwrap().clone()
     }
 
     #[test]
@@ -230,9 +439,8 @@ mod tests {
             ),
         ];
         for (input, text, href) in cases {
-            assert_eq!(links(input), vec![(text, href.to_owned())], "{input}");
-            // Concatenating all fragment texts must reproduce the input byte-for-byte.
-            let rebuilt: String = extract(input)
+            assert_eq!(links(input, None), vec![(text, href.to_owned())], "{input}");
+            let rebuilt: String = extract(input, None)
                 .into_iter()
                 .map(|f| match f {
                     Fragment::Text(t) | Fragment::Link { text: t, .. } => t,
@@ -252,36 +460,103 @@ mod tests {
             "https://.",
             "https://..",
         ] {
-            assert!(links(input).is_empty(), "{input}");
-            assert_eq!(extract(input), vec![Fragment::Text(input)]);
+            assert!(links(input, None).is_empty(), "{input}");
+            assert_eq!(extract(input, None), vec![Fragment::Text(input)]);
         }
     }
 
     #[test]
     fn bare_url_budget_enforces_byte_cutoff_and_link_cap() {
-        // A URL crossing the 64 KiB boundary must be dropped instead of half-linked,
-        // while the full trailing text stays intact.
         let pad = "a".repeat(MAX_SCAN_BYTES - 12);
         let text = format!("{pad} https://example.org/long/path");
-        let frags = extract(&text);
-        assert_eq!(frags, vec![Fragment::Text(&text)]);
+        assert_eq!(extract(&text, None), vec![Fragment::Text(&text)]);
 
-        // Shared budget across subject and body stops after MAX_LINKS total.
         let subject = "https://example.org/0";
         let body = (1..=MAX_LINKS + 10)
             .map(|i| format!("https://example.org/{i}"))
             .collect::<Vec<_>>()
             .join(" ");
         let mut budget = Budget::new();
-        let subj_links = linkify(subject, &mut budget)
+        let subj_links = linkify(subject, None, &mut budget)
             .into_iter()
             .filter(|f| matches!(f, Fragment::Link { .. }))
             .count();
-        let body_links = linkify(&body, &mut budget)
+        let body_links = linkify(&body, None, &mut budget)
             .into_iter()
             .filter(|f| matches!(f, Fragment::Link { .. }))
             .count();
         assert_eq!(subj_links, 1);
         assert_eq!(subj_links + body_links, MAX_LINKS);
+    }
+
+    #[test]
+    fn tracker_boundaries_cjk_cross_repo_and_url_priority() {
+        let tracker = tracker_from_lua(
+            r#"{
+                { token = [[#([0-9]+)]], url = "https://example.org/issues/$1" },
+                { token = [[!([0-9]+)]], url = "https://example.org/mr/$1" },
+            }"#,
+        );
+        let text = [
+            "Fix #123, see https://other.org/a#456",
+            "修改了 src/main.rs，修复#78, #90解决了问题",
+            "path/file.c(#11), ignore #12abc",
+            "other/repo#34, other/repo-#56, other/repo.#57, other/repo!77, other/repo-!88",
+        ]
+        .join("\n");
+        assert_eq!(
+            links(&text, Some(&tracker)),
+            vec![
+                ("#123", "https://example.org/issues/123".to_owned()),
+                (
+                    "https://other.org/a#456",
+                    "https://other.org/a#456".to_owned(),
+                ),
+                ("#78", "https://example.org/issues/78".to_owned()),
+                ("#90", "https://example.org/issues/90".to_owned()),
+                ("#11", "https://example.org/issues/11".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn tracker_span_left_boundary_and_overlap_tie_breaking() {
+        let span_tracker = tracker_from_lua(
+            r#"{
+                {
+                    span = [[(?i)closes:[ \t]*#[0-9]+(?:[ \t]*(?:,|and)[ \t]*#[0-9]+)*]],
+                    token = [[#([0-9]+)]],
+                    url = "https://bugs.example.org/$1",
+                },
+            }"#,
+        );
+        assert_eq!(
+            links(
+                "Closes: #1, #2 and #3; Discloses: #4; stray #5",
+                Some(&span_tracker)
+            ),
+            vec![
+                ("#1", "https://bugs.example.org/1".to_owned()),
+                ("#2", "https://bugs.example.org/2".to_owned()),
+                ("#3", "https://bugs.example.org/3".to_owned()),
+            ]
+        );
+
+        // Same start: longer match wins over shorter earlier rule; identical span: earlier rule wins.
+        let tie_tracker = tracker_from_lua(
+            r#"{
+                { token = [[FOO-([0-9]+)]], url = "https://example.org/short/$1" },
+                { token = [[FOO-([0-9]+-[0-9]+)]], url = "https://example.org/long/$1" },
+                { token = [[BAR-([0-9]+)]], url = "https://example.org/first/$1" },
+                { token = [[BAR-([0-9]+)]], url = "https://example.org/second/$1" },
+            }"#,
+        );
+        assert_eq!(
+            links("FOO-1-2 and BAR-9", Some(&tie_tracker)),
+            vec![
+                ("FOO-1-2", "https://example.org/long/1-2".to_owned()),
+                ("BAR-9", "https://example.org/first/9".to_owned()),
+            ]
+        );
     }
 }

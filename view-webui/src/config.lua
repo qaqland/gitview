@@ -34,6 +34,13 @@ return function(decode, load)
   local function decoded(kind, value, what)
     if type(value) == "table" then
       check_list(rawget(value, "links"), what .. ".links")
+      if kind == "repo" then
+        local tracker = rawget(value, "tracker")
+        if tracker ~= nil and type(tracker) ~= "table" then
+          error(string.format("%s.tracker: expected a list of tracker rules, got %s", what, type(tracker)), 0)
+        end
+        check_list(tracker, what .. ".tracker")
+      end
     end
     local block, err = decode[kind](value)
     if block == nil then
