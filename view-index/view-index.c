@@ -585,7 +585,7 @@ const char *texts[STMT_COUNT] = {
 	[STMT_BACKFILL_LIST_PATHS] = SQL(
 		SELECT DISTINCT +path_id
 		  FROM changes
-		 WHERE commit_id > ?2
+		 WHERE commit_id >= ?2
 		   AND +repository_id = ?1
 		   AND last_commit_id IS NULL;
 	),
@@ -1340,8 +1340,9 @@ cleanup:
 }
 
 // Returns the last commit_id inserted, or 0 if none: commit_id only grows.
+// Records the first inserted commit_id in *first_commit_id when still 0.
 static int64_t
-walk_commit_history(struct commit *commit)
+walk_commit_history(struct commit *commit, int64_t *first_commit_id)
 {
 	int64_t last_commit_id = 0;
 	struct commit_list *stack = NULL;
@@ -1365,6 +1366,8 @@ walk_commit_history(struct commit *commit)
 
 		int64_t commit_id = insert_commit(hash, parent_hash);
 		insert_changes_for_commit(commit_id, c);
+		if (!*first_commit_id)
+			*first_commit_id = commit_id;
 		last_commit_id = commit_id;
 		phase_update(phase.count + 1);
 
@@ -1873,7 +1876,7 @@ backfill_one_path(int64_t path_id, int64_t published_commit_id,
 }
 
 static void
-backfill_repository(int64_t published_commit_id)
+backfill_repository(int64_t published_commit_id, int64_t first_commit_id)
 {
 	uint64_t path_total = 0;
 
@@ -1897,7 +1900,7 @@ backfill_repository(int64_t published_commit_id)
 	sqlite3_stmt *list_paths = stmts[STMT_BACKFILL_LIST_PATHS];
 	sqlite3_reset(list_paths);
 	sqlite3_bind_int64(list_paths, 1, repository_id);
-	sqlite3_bind_int64(list_paths, 2, published_commit_id);
+	sqlite3_bind_int64(list_paths, 2, first_commit_id);
 	while (db_step(list_paths) == SQLITE_ROW) {
 		ALLOC_GROW(path_ids, path_total + 1, path_ids_alloc);
 		path_ids[path_total++] = sqlite3_column_int64(list_paths, 0);
@@ -1983,11 +1986,12 @@ run_sync(const char *database, const char *name)
 
 	// Walk each ref's history, inserting commits and changes as we go.
 	phase_begin("walk", "new commit", 0);
+	int64_t first_commit_id = 0;
 	int64_t last_commit_id = 0;
 	for (size_t i = 0; i < snapshot.nr; i++) {
 		struct commit *commit =
 		    lookup_commit(the_repository, &snapshot.items[i].oid);
-		int64_t last = walk_commit_history(commit);
+		int64_t last = walk_commit_history(commit, &first_commit_id);
 		if (last)
 			last_commit_id = last; // later walks insert larger ids
 	}
@@ -1999,7 +2003,7 @@ run_sync(const char *database, const char *name)
 
 	if (last_commit_id) {
 		test_phase(TEST_WALK);
-		backfill_repository(published_commit_id);
+		backfill_repository(published_commit_id, first_commit_id);
 		published_commit_id = last_commit_id;
 	}
 

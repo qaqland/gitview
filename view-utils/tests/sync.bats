@@ -205,6 +205,21 @@ default_tip() {
 	assert_full "$dir/db" "$b" other
 }
 
+@test "multiple repositories: incremental sync after another repo's commits backfills every path" {
+	local dir=$BATS_TEST_TMPDIR
+	mirror "$dir"
+	mirror_named "$dir" linear linear
+	rewind "$dir"
+	sync_merges
+	# Advance global commit_id far past merges's published_commit_id.
+	"$index" -t "$dir/db" linear
+	restore "$dir"
+	run sync_merges
+	assert_success
+	assert_full "$dir/db" "$dir/merges.git" merges
+	assert_full "$dir/db" "$dir/linear.git" linear
+}
+
 @test "sync: failed sync does not change a previously published result" {
 	local dir=$BATS_TEST_TMPDIR before
 	mirror "$dir"
