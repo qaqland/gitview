@@ -2,7 +2,7 @@
 -- errors carry the caller's line and later changes to the table do not leak in.
 local DSL = { server = true, site = true, repo = true }
 
-return function(decode, load)
+return function(decode, load, presets)
   local config = { repos = {} }
   local pending, order = {}, {}
   local loaded, loading = {}, {}
@@ -63,6 +63,9 @@ return function(decode, load)
   end
 
   local api = { server = block("server"), site = block("site") }
+  for name, preset in pairs(presets) do
+    api[name] = preset
+  end
 
   function api.repo(name)
     if type(name) ~= "string" or name == "" then

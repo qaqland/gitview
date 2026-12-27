@@ -25,6 +25,7 @@ repo "gitview" {
   description = "Fast, read-only Git web interface powered by SQLite and Rust",
   -- branch name, refs/heads/NAME, or refs/tags/NAME
   default_ref = "main",
+  tracker = github("qaqland/gitview"),
   -- Optional links shown in order in the repository header.
   links = {
     { label = "issues", url = "https://github.com/qaqland/gitview/issues" },

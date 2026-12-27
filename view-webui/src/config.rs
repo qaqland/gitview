@@ -292,11 +292,15 @@ fn collect(text: &str, name: &str, base: &Path) -> mlua::Result<SiteConfig> {
             .into_function()
     })?;
 
+    let presets: Table = lua
+        .load(include_str!("trackers.lua"))
+        .set_name("=view-webui/src/trackers.lua")
+        .eval()?;
     let collect: Function = lua
         .load(include_str!("config.lua"))
         .set_name("=view-webui/src/config.lua")
         .eval()?;
-    let config: Table = collect.call((decode, load))?;
+    let config: Table = collect.call((decode, load, presets))?;
     let mut repos = BTreeMap::new();
     for pair in config.get::<Table>("repos")?.pairs::<String, AnyUserData>() {
         let (name, block) = pair?;
@@ -686,5 +690,157 @@ mod tests {
         "#;
         let err = parse_error(nine);
         assert!(err.contains("too many rules (limit 8)"), "{err}");
+    }
+
+    #[test]
+    fn builtin_tracker_presets_match_and_reject_expected_inputs() {
+        let cfg = parse(
+            r#"
+            repo "gh" { tracker = github("qaqland/gitview") }
+            repo "gl" { tracker = gitlab("https://gitlab.alpinelinux.org/alpine/aports/") }
+            repo "gitea" { tracker = gitea("https://codeberg.org/owner/repo/") }
+            repo "srht" { tracker = sourcehut("https://todo.sr.ht/~user/proj") }
+            repo "bz" { tracker = bugzilla("https://bugzilla.kernel.org/") }
+            repo "deb" { tracker = debian() }
+            repo "lp" { tracker = launchpad() }
+            repo "jira" { tracker = jira("https://issues.example.org", "FOO") }
+            repo "redmine" { tracker = redmine("https://bugs.ruby-lang.org") }
+            repo "trac" { tracker = trac("https://trac.ffmpeg.org") }
+            repo "gerrit" { tracker = gerrit("https://review.example.org") }
+            "#,
+        );
+        let run = |repo: &str, text: &str| -> Vec<(String, String)> {
+            let mut budget = crate::linkify::Budget::new();
+            crate::linkify::linkify(text, cfg.tracker(repo), &mut budget)
+                .into_iter()
+                .filter_map(|f| match f {
+                    crate::linkify::Fragment::Link { text, href } => Some((text.to_owned(), href)),
+                    crate::linkify::Fragment::Text(_) => None,
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            run("gh", "Fix #12 and GH-34; skip other/repo#56"),
+            vec![
+                (
+                    "#12".into(),
+                    "https://github.com/qaqland/gitview/issues/12".into(),
+                ),
+                (
+                    "GH-34".into(),
+                    "https://github.com/qaqland/gitview/issues/34".into(),
+                ),
+            ]
+        );
+        assert_eq!(
+            run("gl", "Merge !45 and #12"),
+            vec![
+                (
+                    "!45".into(),
+                    "https://gitlab.alpinelinux.org/alpine/aports/-/merge_requests/45".into(),
+                ),
+                (
+                    "#12".into(),
+                    "https://gitlab.alpinelinux.org/alpine/aports/-/issues/12".into(),
+                ),
+            ]
+        );
+        assert_eq!(
+            run("gitea", "See #7"),
+            vec![(
+                "#7".into(),
+                "https://codeberg.org/owner/repo/issues/7".into()
+            )]
+        );
+        assert_eq!(
+            run("srht", "See #8"),
+            vec![("#8".into(), "https://todo.sr.ht/~user/proj/8".into())]
+        );
+        assert_eq!(
+            run("bz", "bug 20, Bug #30, debug 40"),
+            vec![
+                (
+                    "bug 20".into(),
+                    "https://bugzilla.kernel.org/show_bug.cgi?id=20".into(),
+                ),
+                (
+                    "Bug #30".into(),
+                    "https://bugzilla.kernel.org/show_bug.cgi?id=30".into(),
+                ),
+            ]
+        );
+        assert_eq!(
+            run("deb", "Closes: #1, #2 and #3; Discloses: #4; stray #5"),
+            vec![
+                ("#1".into(), "https://bugs.debian.org/1".into()),
+                ("#2".into(), "https://bugs.debian.org/2".into()),
+                ("#3".into(), "https://bugs.debian.org/3".into()),
+            ]
+        );
+        assert_eq!(
+            run("lp", "LP: #1, #2; help: #3"),
+            vec![
+                ("#1".into(), "https://bugs.launchpad.net/bugs/1".into()),
+                ("#2".into(), "https://bugs.launchpad.net/bugs/2".into()),
+            ]
+        );
+        assert_eq!(
+            run("jira", "FOO-40 XFOO-41"),
+            vec![(
+                "FOO-40".into(),
+                "https://issues.example.org/browse/FOO-40".into(),
+            )]
+        );
+        assert_eq!(
+            run("redmine", "See #9"),
+            vec![("#9".into(), "https://bugs.ruby-lang.org/issues/9".into())]
+        );
+        assert_eq!(
+            run("trac", "Fix #5 and ticket:6, noticket:7"),
+            vec![
+                ("#5".into(), "https://trac.ffmpeg.org/ticket/5".into()),
+                ("ticket:6".into(), "https://trac.ffmpeg.org/ticket/6".into()),
+            ]
+        );
+        let id = "I0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            run(
+                "gerrit",
+                &format!("Change-Id: {id}\nXChange-Id: {id}\nChange-Id: Ideadbeef")
+            ),
+            vec![(id.into(), format!("https://review.example.org/q/{id}"))]
+        );
+    }
+
+    #[test]
+    fn builtin_tracker_presets_validate_arguments_and_allow_local_shadowing() {
+        for bad in [
+            r#"repo "x" { tracker = github("bad") }"#,
+            r#"repo "x" { tracker = github("a/b", 1) }"#,
+            r#"repo "x" { tracker = gitlab("https://example.org") }"#,
+            r#"repo "x" { tracker = gitlab("https://u@example.org/a/b") }"#,
+            r#"repo "x" { tracker = gitea("https://example.org") }"#,
+            r#"repo "x" { tracker = sourcehut("https://todo.sr.ht") }"#,
+            r#"repo "x" { tracker = debian(1) }"#,
+            r#"repo "x" { tracker = launchpad(1) }"#,
+            r#"repo "x" { tracker = jira("https://issues.example.org", "foo") }"#,
+            r#"repo "x" { tracker = jira("https://issues.example.org", "FOO", 1) }"#,
+            r#"repo "x" { tracker = gerrit("https://example.org/?q=1") }"#,
+            r#"repo "x" { tracker = redmine("https://example.org/$1") }"#,
+        ] {
+            let err = parse_error(&format!("\n{bad}"));
+            assert!(err.contains("gitview.lua:2:"), "{bad} -> {err}");
+        }
+
+        let shadowed = parse(
+            r#"
+            local function github(x)
+                return { { token = x, url = "https://custom.example.org/$0" } }
+            end
+            repo "x" { tracker = github("CUSTOM-[0-9]+") }
+            "#,
+        );
+        assert_eq!(shadowed.tracker("x").unwrap().len(), 1);
     }
 }
