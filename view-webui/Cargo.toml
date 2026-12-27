@@ -20,6 +20,7 @@ getopts = "0.2"
 # Only local object reads; no SSH/HTTPS transports are needed.
 git2 = { version = "0.22", default-features = false }
 html-escape = "0.3"
+linkify = "0.12"
 mlua = { version = "0.12", features = ["lua54", "serde"] }
 percent-encoding = "2"
 rusqlite = "0.43"

@@ -14,6 +14,7 @@ use crate::data::{
     GitPort, LineStats, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
 };
 use crate::error::{AppError, DomainError};
+use crate::linkify::{self, Budget, Fragment};
 use crate::url::path_route;
 use crate::web::AppState;
 
@@ -47,11 +48,12 @@ struct Parent {
 
 #[derive(Template)]
 #[template(path = "commit.html")]
-struct CommitTemplate {
+struct CommitTemplate<'a> {
     layout: Layout,
     commit: CommitInfo,
+    subject_parts: Vec<Fragment<'a>>,
     parents: Vec<Parent>,
-    message: String,
+    message_parts: Vec<Fragment<'a>>,
     files_changed: usize,
     line_stats: DiffLineStats,
     files: Vec<ChangedFileRow>,
@@ -211,9 +213,22 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
             }
         })
         .collect();
+    let mut budget = Budget::new();
+    let subject_parts = linkify::linkify(&c.subject, &mut budget);
+    let body = c
+        .message
+        .split_once('\n')
+        .map(|(_, body)| body.trim())
+        .unwrap_or("");
+    let message_parts = if body.is_empty() {
+        Vec::new()
+    } else {
+        linkify::linkify(body, &mut budget)
+    };
     super::render(&CommitTemplate {
         layout,
         commit: c.clone(),
+        subject_parts,
         parents: c
             .parent_hashes
             .iter()
@@ -222,11 +237,7 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
                 href: path_route(repo, "commit", hash, ""),
             })
             .collect(),
-        message: c
-            .message
-            .split_once('\n')
-            .map(|(_, body)| body.trim().to_string())
-            .unwrap_or_default(),
+        message_parts,
         files_changed: diff.files_changed,
         line_stats: diff.line_stats,
         files,

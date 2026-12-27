@@ -1,13 +1,23 @@
 {% extends "page.html" %}
+{%- macro render_fragments(parts) -%}
+{%- for part in parts -%}
+{%- match part -%}
+{%- when Fragment::Text(text) -%}
+{{ text }}
+{%- when Fragment::Link { text, href } -%}
+<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ text }}</a>
+{%- endmatch -%}
+{%- endfor -%}
+{%- endmacro %}
 {%- block content %}
   <section>
-    <h1>{{ commit.subject }}</h1>
+    <h1>{{ render_fragments(subject_parts) }}</h1>
     <p class="meta">
       <span class="hash">{{ commit.short_hash }}</span> · {{ commit.author }}
       &lt;{{ commit.author_email }}&gt; · {{ commit.authored_at }}
     </p>
-    {%- if !message.is_empty() %}
-    <pre class="commit-message">{{ message }}</pre>
+    {%- if !message_parts.is_empty() %}
+    <pre class="commit-message">{{ render_fragments(message_parts) }}</pre>
     {%- endif %}
     <dl class="meta-grid">
       <dt>Commit</dt>
