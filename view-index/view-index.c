@@ -40,10 +40,12 @@
 static bool show_progress = false;
 static bool progress_active = false;
 
+#define NS_PER_SEC 1000000000ULL
+
 static double
 seconds(uint64_t ns)
 {
-	return (double)ns / 1000000000.0;
+	return (double)ns / NS_PER_SEC;
 }
 
 // A first sync of benchmarks/git.git (86479 commits):
@@ -142,6 +144,7 @@ err(const char *fmt, ...)
 }
 
 #define PROGRESS_INTERVAL_NS (200 * 1000 * 1000ULL)
+#define SQLITE_PROGRESS_STEPS 20000
 
 // One step of a run, updated in place on a TTY and finalized as one line.
 struct phase {
@@ -151,6 +154,10 @@ struct phase {
 	uint64_t count;
 	uint64_t wall_start;
 	uint64_t last_draw;
+	const char *status; // shown once it stalls
+	uint64_t status_start;
+	uint64_t status_due; // next draw time
+	bool status_visible; // last progress draw included a status suffix
 	struct strbuf result;
 };
 
@@ -183,7 +190,7 @@ is_foreground_stderr(void)
 }
 
 static void
-phase_draw(uint64_t now, const char *status)
+phase_draw_at(uint64_t now, const char *status)
 {
 	if (!show_progress || !phase.unit)
 		return;
@@ -199,33 +206,92 @@ phase_draw(uint64_t now, const char *status)
 			    phase.count, phase.total);
 		add_unit(&buf, phase.total, phase.unit);
 	} else {
+		// "42 commits"
 		add_count(&buf, phase.count, phase.unit);
 	}
-	if (status)
+	if (status) {
+		// "42 commits, committing"
 		strbuf_addf(&buf, ", %s", status);
+	}
 	emit_progress(phase.label, buf.buf);
+	phase.status_visible = status != NULL;
 	strbuf_release(&buf);
+}
+
+static void
+phase_flash(const char *msg)
+{
+	if (!msg && !phase.status_visible)
+		return;
+	phase_draw_at(getnanotime(), msg);
 }
 
 static void
 phase_begin(const char *label, const char *unit, uint64_t total)
 {
+	uint64_t now = getnanotime();
 	phase = (struct phase){
 	    .label = label,
 	    .unit = unit,
 	    .total = total,
-	    .wall_start = getnanotime(),
+	    .wall_start = now,
+	    .last_draw = now,
 	    .result = STRBUF_INIT,
 	};
-	phase_draw(phase.wall_start, NULL);
+}
+
+static void
+status_restart(uint64_t now)
+{
+	phase.status_start = now;
+	phase.status_due = now + PROGRESS_INTERVAL_NS;
+}
+
+static void
+phase_status(const char *status)
+{
+	phase.status = status;
+	if (status)
+		status_restart(getnanotime());
+	else
+		phase_flash(NULL);
+}
+
+static void
+phase_status_tick(void)
+{
+	if (!show_progress || !phase.unit || !phase.status)
+		return;
+	uint64_t now = getnanotime();
+	if (now < phase.status_due)
+		return;
+	uint64_t sec = (now - phase.status_start) / NS_PER_SEC;
+	phase.status_due = phase.status_start + (sec + 1) * NS_PER_SEC;
+	if (!sec) {
+		phase_draw_at(now, phase.status);
+		return;
+	}
+	struct strbuf buf = STRBUF_INIT;
+	strbuf_addf(&buf, "%s (%" PRIu64 "s)", phase.status, sec);
+	phase_draw_at(now, buf.buf);
+	strbuf_release(&buf);
+}
+
+static inline void
+phase_poll(size_t i)
+{
+	if ((i & 4095) == 0)
+		phase_status_tick();
 }
 
 static void
 phase_message(const char *msg)
 {
-	if (!show_progress)
+	if (!show_progress) {
 		emit_line(phase.label, msg);
-	else if (is_foreground_stderr())
+		return;
+	}
+	if (is_foreground_stderr())
 		emit_progress(phase.label, msg);
 }
 
@@ -238,7 +304,9 @@ phase_update(uint64_t count)
 	uint64_t now = getnanotime();
 	if (now - phase.last_draw < PROGRESS_INTERVAL_NS)
 		return;
-	phase_draw(now, NULL);
+	if (phase.status)
+		status_restart(now);
+	phase_draw_at(now, NULL);
 }
 
 // Report work done when it differs from the progress counter.
@@ -298,7 +366,7 @@ sample_sync(const char *database)
 
 	struct timespec ts;
 	if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) == 0)
-		sample.cpu = (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+		sample.cpu = (uint64_t)ts.tv_sec * NS_PER_SEC + ts.tv_nsec;
 
 	struct rusage ru;
 	if (getrusage(RUSAGE_SELF, &ru) == 0) {
@@ -815,9 +883,9 @@ wal_hook(void *, sqlite3 *db, const char *name, int frames)
 {
 	test_wal_commit();
 	if (frames >= DB_WAL_AUTOCHECKPOINT) {
-		phase_draw(getnanotime(), "checkpointing WAL");
+		phase_flash("checkpointing WAL");
 		db_checkpoint(db, name, SQLITE_CHECKPOINT_PASSIVE);
-		phase_draw(getnanotime(), NULL);
+		phase_flash(NULL);
 	}
 	return SQLITE_OK; // Already committed.
 }
@@ -836,6 +904,13 @@ print_wal_stats(int rc)
 	strbuf_release(&buf);
 }
 
+static int
+db_progress_hook(void *)
+{
+	phase_status_tick();
+	return 0;
+}
+
 static sqlite3 *
 db_open(const char *path)
 {
@@ -849,6 +924,9 @@ db_open(const char *path)
 
 	test_init(path);
 	sqlite3_wal_hook(db, wal_hook, NULL);
+	if (show_progress)
+		sqlite3_progress_handler(db, SQLITE_PROGRESS_STEPS,
+					 db_progress_hook, NULL);
 
 	const char schema[] = {
 #embed "init.sql"
@@ -904,7 +982,23 @@ db_exec(const char *sql)
 #define DB_BATCH_SIZE 65536
 #endif
 
+#define DB_COMMIT_PROGRESS_ROWS 16384
+
 static size_t db_batch_count = 0;
+static int64_t db_commit_changes = 0;
+
+static void
+db_commit(void)
+{
+	int64_t total = sqlite3_total_changes64(conn);
+	int64_t changes = total - db_commit_changes;
+	db_commit_changes = total;
+
+	if (changes >= DB_COMMIT_PROGRESS_ROWS)
+		phase_flash("committing");
+	db_exec("COMMIT");
+	phase_flash(NULL);
+}
 
 static void
 db_batch_begin(void)
@@ -914,22 +1008,25 @@ db_batch_begin(void)
 }
 
 static void
+db_batch_commit(void)
+{
+	db_commit();
+	db_batch_count = 0;
+}
+
+static void
 db_batch_check(void)
 {
 	db_batch_count++;
-	if (db_batch_count >= DB_BATCH_SIZE) {
-		db_exec("COMMIT");
-		db_batch_count = 0;
-	}
+	if (db_batch_count >= DB_BATCH_SIZE)
+		db_batch_commit();
 }
 
 static void
 db_batch_flush(void)
 {
-	if (db_batch_count != 0) {
-		db_exec("COMMIT");
-		db_batch_count = 0;
-	}
+	if (db_batch_count != 0)
+		db_batch_commit();
 }
 
 // Writers serialize for the whole run: a concurrent sync would discard
@@ -1164,7 +1261,7 @@ run_remove(const char *name)
 		db_step(stmt);
 		removed += sqlite3_changes64(conn);
 	}
-	db_exec("COMMIT");
+	db_commit();
 	if (removed == 1) // only the registration row
 		print_field("removed", "%s", name);
 	else
@@ -1490,11 +1587,13 @@ publish_refs(const struct ref_snapshot *snapshot, int64_t published_commit_id,
 	db_batch_flush();
 	db_exec("BEGIN IMMEDIATE");
 
+	phase_status("marking refs");
 	sqlite3_stmt *stmt = stmts[STMT_UPDATE_REFS_DIRTY];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, repository_id);
 	if (sqlite3_step(stmt) != SQLITE_DONE)
 		err("failed to mark refs dirty: %s", sqlite3_errmsg(conn));
+	phase_status(NULL);
 
 	// Upsert clears is_dirty for each live ref.
 	for (size_t i = 0; i < snapshot->nr; i++) {
@@ -1502,12 +1601,14 @@ publish_refs(const struct ref_snapshot *snapshot, int64_t published_commit_id,
 		phase_update(i + 1);
 	}
 
+	phase_status("deleting refs");
 	stmt = stmts[STMT_DELETE_DIRTY_REFS];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, repository_id);
 	if (sqlite3_step(stmt) != SQLITE_DONE)
 		err("failed to delete dirty refs: %s", sqlite3_errmsg(conn));
 	uint64_t deleted = sqlite3_changes64(conn);
+	phase_status(NULL);
 
 	stmt = stmts[STMT_UPDATE_PUBLISHED];
 	sqlite3_reset(stmt);
@@ -1519,13 +1620,14 @@ publish_refs(const struct ref_snapshot *snapshot, int64_t published_commit_id,
 		    sqlite3_errmsg(conn));
 	test_phase(TEST_PUBLISH);
 
-	db_exec("COMMIT");
+	db_commit();
 	return deleted;
 }
 
 static uint64_t
-discard_rows(int statement, int64_t published_commit_id)
+discard_rows(int statement, int64_t published_commit_id, const char *status)
 {
+	phase_status(status);
 	sqlite3_stmt *stmt = stmts[statement];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, repository_id);
@@ -1533,7 +1635,10 @@ discard_rows(int statement, int64_t published_commit_id)
 	if (sqlite3_step(stmt) != SQLITE_DONE)
 		err("failed to discard unpublished rows: %s",
 		    sqlite3_errmsg(conn));
-	return sqlite3_changes64(conn);
+	uint64_t rows = sqlite3_changes64(conn);
+	phase_update(phase.count + rows);
+	phase_status(NULL);
+	return rows;
 }
 
 static void
@@ -1544,19 +1649,14 @@ discard_unpublished(int64_t published_commit_id)
 	db_exec("BEGIN IMMEDIATE");
 
 	// Delete commits last: the other queries depend on them.
-	uint64_t ancestors =
-	    discard_rows(STMT_DISCARD_ANCESTORS, published_commit_id);
-	phase_update(ancestors);
+	uint64_t ancestors = discard_rows(
+	    STMT_DISCARD_ANCESTORS, published_commit_id, "deleting ancestors");
+	uint64_t changes = discard_rows(
+	    STMT_DISCARD_CHANGES, published_commit_id, "deleting changes");
+	uint64_t commits = discard_rows(
+	    STMT_DISCARD_COMMITS, published_commit_id, "deleting commits");
 
-	uint64_t changes =
-	    discard_rows(STMT_DISCARD_CHANGES, published_commit_id);
-	phase_update(ancestors + changes);
-
-	uint64_t commits =
-	    discard_rows(STMT_DISCARD_COMMITS, published_commit_id);
-	phase_update(ancestors + changes + commits);
-
-	db_exec("COMMIT");
+	db_commit();
 
 	if (!phase.count) {
 		phase_release();
@@ -1790,7 +1890,9 @@ static void
 load_backfill_commits(struct backfill_index *idx,
 		      struct backfill_hashes *hashes)
 {
+	phase_status("counting");
 	uint64_t count = estimate_commit_count();
+	phase_status(NULL);
 	if (count >= UINT32_MAX)
 		err("backfill index reached UINT32_MAX commits");
 	size_t expected = (size_t)count;
@@ -1854,8 +1956,10 @@ static void
 build_backfill_idmap(struct backfill_index *idx)
 {
 	idmap_init(&idx->idmap, idx->num_commits);
-	for (uint32_t i = 0; i < idx->num_commits; i++)
+	for (uint32_t i = 0; i < idx->num_commits; i++) {
 		idmap_put(&idx->idmap, idx->commit_ids[i], i);
+		phase_poll(i);
+	}
 }
 
 static void
@@ -1876,6 +1980,7 @@ build_parent_locals(struct backfill_index *idx,
 		size_t s =
 		    oid_slot(hash_slots, mask, hashes->commit_hashes, key);
 		hash_slots[s] = i + 1;
+		phase_poll(i);
 	}
 
 	CALLOC_ARRAY(idx->parent_local, num);
@@ -1889,6 +1994,7 @@ build_parent_locals(struct backfill_index *idx,
 		    oid_slot(hash_slots, mask, hashes->commit_hashes, key);
 		if (hash_slots[s] != 0)
 			idx->parent_local[i] = hash_slots[s] - 1;
+		phase_poll(i);
 	}
 
 	free(hash_slots);
@@ -1907,10 +2013,12 @@ build_backfill_index(void)
 		return NULL;
 	}
 
+	phase_status("building index");
 	build_parent_locals(idx, &hashes);
 	backfill_hashes_clear(&hashes);
 
 	build_backfill_idmap(idx);
+	phase_status(NULL);
 	return idx;
 }
 
@@ -2020,6 +2128,7 @@ backfill_repository(int64_t published_commit_id, int64_t first_commit_id)
 	int64_t *path_ids = NULL;
 	size_t path_ids_alloc = 0;
 	phase_begin("bf.list", "path", 0);
+	phase_status("scanning");
 	sqlite3_stmt *list_paths = stmts[STMT_BACKFILL_LIST_PATHS];
 	sqlite3_reset(list_paths);
 	sqlite3_bind_int64(list_paths, 1, repository_id);
@@ -2029,6 +2138,7 @@ backfill_repository(int64_t published_commit_id, int64_t first_commit_id)
 		path_ids[path_total++] = sqlite3_column_int64(list_paths, 0);
 		phase_update(path_total);
 	}
+	phase_status(NULL);
 	phase_end(NULL);
 	if (!path_total) {
 		free(path_ids);
