@@ -604,15 +604,13 @@ const char *texts[STMT_COUNT] = {
 		   AND path_id = ?3;
 	),
 	[STMT_BACKFILL_LOAD_COMMITS] = SQL(
-		SELECT c.commit_id
-		     , p.commit_id AS parent_id
-		     , c.first_depth
-		  FROM commits AS c
-		  LEFT JOIN commits AS p
-		    ON c.repository_id = p.repository_id
-		   AND c.parent_hash = p.commit_hash
-		 WHERE c.repository_id = ?1
-		 ORDER BY c.commit_id;
+		SELECT commit_id
+		     , commit_hash
+		     , parent_hash
+		     , first_depth
+		  FROM commits
+		 WHERE repository_id = ?1
+		 ORDER BY commit_id;
 	),
 	[STMT_UPDATE_FIRST_DEPTH] = SQL(
 		UPDATE commits
@@ -646,6 +644,7 @@ static sqlite3_stmt *stmts[STMT_COUNT];
 
 // Sync only.
 static int64_t repository_id;
+static size_t oid_rawsz;
 static struct strmap path_map;
 
 static int
@@ -1713,51 +1712,142 @@ backfill_first_depths(struct backfill_index *idx)
 	free(trail.items);
 }
 
-static int64_t *
-load_backfill_commits(struct backfill_index *idx)
+struct backfill_hashes {
+	unsigned char *commit_hashes;
+	unsigned char *parent_hashes;
+	uint8_t *has_parent;
+	size_t alloc;
+};
+
+static void
+backfill_hashes_clear(struct backfill_hashes *h)
 {
+	FREE_AND_NULL(h->commit_hashes);
+	FREE_AND_NULL(h->parent_hashes);
+	FREE_AND_NULL(h->has_parent);
+	h->alloc = 0;
+}
+
+static void
+backfill_hashes_grow(struct backfill_hashes *h, size_t needed)
+{
+	if (needed <= h->alloc)
+		return;
+
+	size_t old_bits = (h->alloc + 7) / 8;
+	h->alloc = h->alloc ? alloc_nr(h->alloc) : 0;
+	if (h->alloc < needed)
+		h->alloc = needed;
+	REALLOC_ARRAY(h->commit_hashes, st_mult(h->alloc, oid_rawsz));
+	REALLOC_ARRAY(h->parent_hashes, st_mult(h->alloc, oid_rawsz));
+	size_t new_bits = (h->alloc + 7) / 8;
+	REALLOC_ARRAY(h->has_parent, new_bits);
+	if (new_bits > old_bits)
+		memset(h->has_parent + old_bits, 0, new_bits - old_bits);
+}
+
+static void
+decode_oid(unsigned char *dst, const char *hex)
+{
+	if (hex_to_bytes(dst, hex, oid_rawsz) < 0)
+		err("invalid hash: %s", hex);
+}
+
+static uint64_t
+estimate_commit_count(void)
+{
+	sqlite3_stmt *stmt = stmts[STMT_STATUS_COMMIT_COUNT];
+	sqlite3_reset(stmt);
+	sqlite3_bind_int64(stmt, 1, repository_id);
+	uint64_t count = 0;
+	if (db_step(stmt) == SQLITE_ROW) {
+		int64_t n = sqlite3_column_int64(stmt, 0);
+		if (n > 0)
+			count = (uint64_t)n;
+	}
+	sqlite3_reset(stmt);
+	return count;
+}
+
+static size_t
+oid_slot(const uint32_t *slots, size_t mask, const unsigned char *hashes,
+	 const unsigned char *key)
+{
+	uint64_t h;
+	memcpy(&h, key, sizeof(h));
+	size_t i = (size_t)h & mask;
+	while (slots[i] != 0) {
+		uint32_t idx = slots[i] - 1;
+		const unsigned char *entry = hashes + (size_t)idx * oid_rawsz;
+		if (!memcmp(entry, key, oid_rawsz))
+			return i;
+		i = (i + 1) & mask;
+	}
+	return i;
+}
+
+static void
+load_backfill_commits(struct backfill_index *idx,
+		      struct backfill_hashes *hashes)
+{
+	uint64_t count = estimate_commit_count();
+	if (count >= UINT32_MAX)
+		err("backfill index reached UINT32_MAX commits");
+	size_t expected = (size_t)count;
+
 	sqlite3_stmt *stmt = stmts[STMT_BACKFILL_LOAD_COMMITS];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, repository_id);
 
 	int64_t *commit_ids = NULL;
-	int64_t *parent_ids = NULL;
 	size_t commit_ids_alloc = 0;
-	size_t parent_ids_alloc = 0;
 	size_t first_depth_alloc = 0;
 	uint32_t num = 0; // local index, starts at 0
 
+	if (expected > 0) {
+		ALLOC_ARRAY(commit_ids, expected);
+		ALLOC_ARRAY(idx->first_depth, expected);
+		commit_ids_alloc = expected;
+		first_depth_alloc = expected;
+		backfill_hashes_grow(hashes, expected);
+	}
+
 	while (db_step(stmt) == SQLITE_ROW) {
 		ALLOC_GROW(commit_ids, num + 1, commit_ids_alloc);
-		ALLOC_GROW(parent_ids, num + 1, parent_ids_alloc);
+		ALLOC_GROW(idx->first_depth, num + 1, first_depth_alloc);
+		backfill_hashes_grow(hashes, (size_t)num + 1);
 
 		commit_ids[num] = sqlite3_column_int64(stmt, 0);
-		if (sqlite3_column_type(stmt, 1) == SQLITE_NULL)
-			parent_ids[num] = 0;
-		else
-			parent_ids[num] = sqlite3_column_int64(stmt, 1);
 
-		ALLOC_GROW(idx->first_depth, num + 1, first_depth_alloc);
-		if (sqlite3_column_type(stmt, 2) == SQLITE_NULL) {
+		size_t offset = (size_t)num * oid_rawsz;
+		const char *commit_hex =
+		    (const char *)sqlite3_column_text(stmt, 1);
+		decode_oid(hashes->commit_hashes + offset, commit_hex);
+
+		if (sqlite3_column_type(stmt, 2) != SQLITE_NULL) {
+			const char *parent_hex =
+			    (const char *)sqlite3_column_text(stmt, 2);
+			decode_oid(hashes->parent_hashes + offset, parent_hex);
+			hashes->has_parent[num / 8] |= 1u << (num % 8);
+		}
+
+		if (sqlite3_column_type(stmt, 3) == SQLITE_NULL) {
 			idx->first_depth[num] = UINT32_MAX;
 			idx->pending_depths++;
 		} else {
-			idx->first_depth[num] = sqlite3_column_int64(stmt, 2);
+			idx->first_depth[num] = sqlite3_column_int64(stmt, 3);
 		}
 
 		num++;
 		phase_update(num);
-
-		if (num == UINT32_MAX)
-			err("backfill index reached UINT32_MAX commits");
 	}
+	sqlite3_reset(stmt);
 
 	REALLOC_ARRAY(commit_ids, num);
 	REALLOC_ARRAY(idx->first_depth, num);
 
 	idx->commit_ids = commit_ids;
 	idx->num_commits = num;
-	return parent_ids;
 }
 
 static void
@@ -1769,38 +1859,58 @@ build_backfill_idmap(struct backfill_index *idx)
 }
 
 static void
-build_parent_locals(struct backfill_index *idx, const int64_t *parent_ids)
+build_parent_locals(struct backfill_index *idx,
+		    const struct backfill_hashes *hashes)
 {
-	CALLOC_ARRAY(idx->parent_local, idx->num_commits);
-	for (uint32_t i = 0; i < idx->num_commits; i++) {
-		idx->parent_local[i] = UINT32_MAX;
-		int64_t parent_id = parent_ids[i];
-		if (!parent_id)
-			continue;
+	uint32_t num = idx->num_commits;
+	size_t cap = 32;
+	while (cap < (size_t)num + (size_t)num / 2)
+		cap *= 2;
+	size_t mask = cap - 1;
 
-		uint32_t parent_local = idmap_get(&idx->idmap, parent_id);
-		if (parent_local == UINT32_MAX)
-			err("parent %" PRId64 " not found in backfill index",
-			    parent_id);
-		idx->parent_local[i] = parent_local;
+	uint32_t *hash_slots = NULL;
+	CALLOC_ARRAY(hash_slots, cap);
+	for (uint32_t i = 0; i < num; i++) {
+		const unsigned char *key =
+		    hashes->commit_hashes + (size_t)i * oid_rawsz;
+		size_t s =
+		    oid_slot(hash_slots, mask, hashes->commit_hashes, key);
+		hash_slots[s] = i + 1;
 	}
+
+	CALLOC_ARRAY(idx->parent_local, num);
+	for (uint32_t i = 0; i < num; i++) {
+		idx->parent_local[i] = UINT32_MAX;
+		if (!(hashes->has_parent[i / 8] & (1u << (i % 8))))
+			continue;
+		const unsigned char *key =
+		    hashes->parent_hashes + (size_t)i * oid_rawsz;
+		size_t s =
+		    oid_slot(hash_slots, mask, hashes->commit_hashes, key);
+		if (hash_slots[s] != 0)
+			idx->parent_local[i] = hash_slots[s] - 1;
+	}
+
+	free(hash_slots);
 }
 
 static struct backfill_index *
 build_backfill_index(void)
 {
 	struct backfill_index *idx = xcalloc(1, sizeof(*idx));
-	int64_t *parent_ids = load_backfill_commits(idx);
+	struct backfill_hashes hashes = {0};
 
+	load_backfill_commits(idx, &hashes);
 	if (idx->num_commits == 0) {
-		free(parent_ids);
+		backfill_hashes_clear(&hashes);
 		backfill_index_free(idx);
 		return NULL;
 	}
 
+	build_parent_locals(idx, &hashes);
+	backfill_hashes_clear(&hashes);
+
 	build_backfill_idmap(idx);
-	build_parent_locals(idx, parent_ids);
-	free(parent_ids);
 	return idx;
 }
 
@@ -1985,6 +2095,7 @@ run_sync(const char *database, const char *name)
 
 	if (repo_init(the_repository, gitdir, NULL) < 0)
 		err("cannot initialize repository: %s", gitdir);
+	oid_rawsz = the_repository->hash_algo->rawsz;
 
 	// Do not cache the raw commit object buffers; we only need parsed
 	// metadata.
