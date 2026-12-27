@@ -493,14 +493,13 @@ const char *texts[STMT_COUNT] = {
 		     , synced_at = ?3
 		 WHERE repository_id = ?1;
 	),
-	// Why a + before repository_id?
 	[STMT_DISCARD_ANCESTORS] = SQL(
 		DELETE FROM ancestors
 		 WHERE commit_id IN (
 		       SELECT commit_id
 		         FROM commits
-		        WHERE commit_id > ?2
-		          AND +repository_id = ?1
+		        WHERE repository_id = ?1
+		          AND commit_id > ?2
 		       );
 	),
 	[STMT_DISCARD_CHANGES] = SQL(
@@ -508,14 +507,14 @@ const char *texts[STMT_COUNT] = {
 		 WHERE commit_id IN (
 		       SELECT commit_id
 		         FROM commits
-		        WHERE commit_id > ?2
-		          AND +repository_id = ?1
+		        WHERE repository_id = ?1
+		          AND commit_id > ?2
 		       );
 	),
 	[STMT_DISCARD_COMMITS] = SQL(
 		DELETE FROM commits
-		 WHERE commit_id > ?2
-		   AND +repository_id = ?1;
+		 WHERE repository_id = ?1
+		   AND commit_id > ?2;
 	),
 	[STMT_GET_COMMIT_ID] = SQL(
 		SELECT commit_id
