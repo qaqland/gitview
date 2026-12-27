@@ -6,6 +6,10 @@ server {
   database = "view.db",
   -- overridden by -b
   bind = "127.0.0.1:3000",
+  -- optional on-disk cache directory (omit to disable; dedicated writable dir per instance)
+  -- cache_dir = "/var/cache/gitview",
+  -- cache size limit in MiB (default 512)
+  -- cache_max_mb = 512,
 }
 
 site {

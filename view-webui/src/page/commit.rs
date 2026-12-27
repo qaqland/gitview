@@ -1,5 +1,6 @@
 use askama::Template;
 use axum::{
+    body::{Body, Bytes},
     extract::{Path, State},
     http::{HeaderMap, header},
     response::{Html, IntoResponse, Response},
@@ -12,9 +13,9 @@ use super::{
 use crate::config;
 use crate::data::{
     CommitDiffView, CommitInfo, DiffLineKind, DiffLineStats, DiffTruncation, FileDiffNotice,
-    GitPort, LineStats, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
+    GitPort, LineStats, RepositoryPort, RepositoryRecord, short_hash,
 };
-use crate::error::{AppError, DomainError};
+use crate::error::AppError;
 use crate::linkify::{self, Budget, Fragment};
 use crate::url::path_route;
 use crate::web::AppState;
@@ -90,79 +91,75 @@ pub async fn handler(
         return Ok(not_modified_response(&etag, immutable, false));
     }
 
-    if format == "diff" {
+    if format == "diff" || format == "patch" {
+        let kind = if format == "diff" {
+            "commit.diff"
+        } else {
+            "commit.patch"
+        };
+        let key = state.cache.key(kind, &[&repo.name, &rev.commit_hash]);
+        let hit = state.cache.get_bytes(key.as_ref()).await;
+        let body = if let Some(hit) = hit {
+            Body::from(hit)
+        } else {
+            let text = if format == "diff" {
+                state
+                    .git_port
+                    .commit_diff_raw(repo.path.clone(), rev.commit_hash.clone())
+                    .await
+            } else {
+                state
+                    .git_port
+                    .commit_format_patch(repo.path.clone(), rev.commit_hash.clone())
+                    .await
+            }
+            .map_err(|e| AppError::from_domain(e, Some(repo)))?;
+            let bytes = Bytes::from(text);
+            if let Some(k) = key {
+                state.cache.put_bytes(k, bytes.clone());
+            }
+            Body::from(bytes)
+        };
+        let mut response = (
+            [
+                (
+                    header::CONTENT_TYPE,
+                    "text/plain; charset=utf-8".to_string(),
+                ),
+                (header::CONTENT_DISPOSITION, "inline".to_string()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; sandbox".to_string(),
+                ),
+            ],
+            body,
+        )
+            .into_response();
+        apply_cache_headers(&mut response, &etag, immutable, false);
+        return Ok(response);
+    }
+
+    let key = state.cache.key("commit", &[&repo.name, &rev.commit_hash]);
+    let hit = state.cache.get::<CommitDiffView>(key.as_ref()).await;
+    let (diff, from_cache) = if let Some(hit) = hit {
+        (hit, true)
+    } else {
         let diff = state
             .git_port
-            .commit_diff_raw(repo.path.clone(), rev.commit_hash.clone())
+            .commit_diff(repo.path.clone(), rev.commit_hash.clone())
             .await
-            .map_err(|e| AppError::from_domain(e, Some(repo)))?;
-        let mut response = (
-            [
-                (
-                    header::CONTENT_TYPE,
-                    "text/plain; charset=utf-8".to_string(),
-                ),
-                (header::CONTENT_DISPOSITION, "inline".to_string()),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                (
-                    header::CONTENT_SECURITY_POLICY,
-                    "default-src 'none'; sandbox".to_string(),
-                ),
-            ],
-            diff,
-        )
-            .into_response();
-        apply_cache_headers(&mut response, &etag, immutable, false);
-        return Ok(response);
-    }
-
-    if format == "patch" {
-        let patch = state
-            .git_port
-            .commit_format_patch(repo.path.clone(), rev.commit_hash.clone())
-            .await
-            .map_err(|e| AppError::from_domain(e, Some(repo)))?;
-        let mut response = (
-            [
-                (
-                    header::CONTENT_TYPE,
-                    "text/plain; charset=utf-8".to_string(),
-                ),
-                (header::CONTENT_DISPOSITION, "inline".to_string()),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                (
-                    header::CONTENT_SECURITY_POLICY,
-                    "default-src 'none'; sandbox".to_string(),
-                ),
-            ],
-            patch,
-        )
-            .into_response();
-        apply_cache_headers(&mut response, &etag, immutable, false);
-        return Ok(response);
-    }
-
-    let page = load(&state.git_port, &repo, &rev)
-        .await
-        .map_err(|e| AppError::from_domain(e, Some(repo)))?;
+            .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
+        (diff, false)
+    };
+    let page = CommitPage { repo, diff };
     let html = render_page(&page)?;
+    if !from_cache && let Some(k) = key {
+        state.cache.put(k, page.diff);
+    }
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, immutable, false);
     Ok(response)
-}
-
-pub async fn load<G: GitPort>(
-    git_port: &G,
-    repo: &RepositoryRecord,
-    rev: &ResolvedRev,
-) -> Result<CommitPage, DomainError> {
-    let diff = git_port
-        .commit_diff(repo.path.clone(), rev.commit_hash.clone())
-        .await?;
-    Ok(CommitPage {
-        repo: repo.clone(),
-        diff,
-    })
 }
 
 fn render_page(page: &CommitPage) -> Result<String, AppError> {

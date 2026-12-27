@@ -8,8 +8,10 @@ use axum::{
 };
 
 use crate::config;
-use crate::data::{EntryKind, GitPort, ReadmeView, RepositoryRecord, ResolvedRev, TreeEntryView};
-use crate::error::{AppError, DomainError};
+use crate::data::{
+    EntryKind, GitPort, ReadmeView, RepositoryRecord, ResolvedRev, TreeData, TreeEntryView,
+};
+use crate::error::AppError;
 use crate::format::human_size;
 use crate::markdown::{PREVIEW_LIMIT, is_preview_path};
 use crate::web::AppState;
@@ -86,17 +88,51 @@ pub async fn handler(
         return Ok(not_modified_response(&etag, immutable, true));
     }
 
-    let page = load(
-        &state.git_port,
-        &repo_ctx.repo,
-        &repo_ctx.rev,
-        path.clone(),
-        !plain,
-    )
-    .await
-    .map_err(|e| {
-        AppError::from_domain(e, Some(repo_ctx.repo.clone())).with_resolved_path(&rev, &path)
-    })?;
+    let include_readme = !plain;
+    let cache_key = if include_readme {
+        state.cache.key(
+            "tree",
+            &[
+                &repo_ctx.repo.name,
+                &repo_ctx.rev.commit_hash,
+                &repo_ctx.rev.input,
+                &path,
+            ],
+        )
+    } else {
+        state.cache.key(
+            "tree.plain",
+            &[&repo_ctx.repo.name, &repo_ctx.rev.commit_hash, &path],
+        )
+    };
+    let hit = state.cache.get::<TreeData>(cache_key.as_ref()).await;
+    let (data, from_cache) = if let Some(hit) = hit {
+        (hit, true)
+    } else {
+        let data = state
+            .git_port
+            .read_tree(
+                repo_ctx.repo.path.clone(),
+                repo_ctx.rev.clone(),
+                repo_ctx.repo.name.clone(),
+                path.clone(),
+                include_readme,
+            )
+            .await
+            .map_err(|e| {
+                AppError::from_domain(e, Some(repo_ctx.repo.clone()))
+                    .with_resolved_path(&rev, &path)
+            })?;
+        (data, false)
+    };
+    let page = TreePage {
+        repo: repo_ctx.repo.clone(),
+        rev: repo_ctx.rev.clone(),
+        rev_name: repo_ctx.rev.input.clone(),
+        path: path.clone(),
+        entries: data.entries,
+        readme: data.readme,
+    };
 
     let mut response = if plain {
         let mut out = String::new();
@@ -129,34 +165,18 @@ pub async fn handler(
         Html(render_page(&page, description.as_deref())?).into_response()
     };
 
+    if !from_cache && let Some(key) = cache_key {
+        state.cache.put(
+            key,
+            TreeData {
+                entries: page.entries,
+                readme: page.readme,
+            },
+        );
+    }
+
     apply_cache_headers(&mut response, &etag, immutable, true);
     Ok(response)
-}
-
-pub async fn load<G: GitPort>(
-    git_port: &G,
-    repo: &RepositoryRecord,
-    rev: &ResolvedRev,
-    path: String,
-    include_readme: bool,
-) -> Result<TreePage, DomainError> {
-    let data = git_port
-        .read_tree(
-            repo.path.clone(),
-            rev.clone(),
-            repo.name.clone(),
-            path.clone(),
-            include_readme,
-        )
-        .await?;
-    Ok(TreePage {
-        repo: repo.clone(),
-        rev: rev.clone(),
-        rev_name: rev.input.clone(),
-        path,
-        entries: data.entries,
-        readme: data.readme,
-    })
 }
 
 fn render_page(page: &TreePage, description: Option<&str>) -> Result<String, AppError> {

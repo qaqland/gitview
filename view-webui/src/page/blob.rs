@@ -5,6 +5,7 @@ use axum::{
     http::{HeaderMap, header},
     response::{Html, IntoResponse, Redirect, Response},
 };
+use serde::{Deserialize, Serialize};
 
 use super::{
     Layout, PageFrame, PathView, RepoContext, apply_cache_headers, etag_matches,
@@ -18,15 +19,29 @@ use crate::format::human_size;
 use crate::markdown::{PREVIEW_LIMIT, is_preview_path};
 use crate::web::AppState;
 
+/// Post-highlight blob view cached on disk (independent of site config and ref alias).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum CachedBlob {
+    Text { size: usize, lines: Vec<String> },
+    Binary { size: usize },
+    TooLarge { size: usize },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CachedPreview {
+    size: usize,
+    html: String,
+}
+
 #[derive(Template)]
 #[template(path = "blob.html")]
-struct BlobTemplate {
+struct BlobTemplate<'a> {
     layout: Layout,
     too_large: bool,
     loc: usize,
     size: String,
     display_limit: String,
-    lines: Option<Vec<String>>,
+    lines: Option<&'a [String]>,
     permalink: String,
     raw_href: String,
     title: String,
@@ -34,10 +49,10 @@ struct BlobTemplate {
 
 #[derive(Template)]
 #[template(path = "preview.html")]
-struct PreviewTemplate {
+struct PreviewTemplate<'a> {
     layout: Layout,
     size: String,
-    html: String,
+    html: &'a str,
     title: String,
 }
 
@@ -57,35 +72,57 @@ pub async fn handler(
         return Ok(not_modified_response(&etag, false, false));
     }
 
-    let lookup = state
-        .git_port
-        .read_blob_view(
-            ctx.repo.path.clone(),
-            ctx.rev.commit_hash.clone(),
-            path.clone(),
-        )
-        .await
-        .map_err(|e| {
-            AppError::from_domain(e, Some(ctx.repo.clone())).with_resolved_path(&rev, &path)
-        })?;
-
-    let content = match lookup {
-        BlobLookup::Tree => {
-            return Ok(
-                Redirect::temporary(&path_route(&repo_name, "tree", &rev, &path)).into_response(),
-            );
-        }
-        BlobLookup::Submodule => {
-            return Err(AppError::not_found(
-                "This path is a submodule, not a file in this repository.",
-                Some(ctx.repo),
+    let cache_key = state
+        .cache
+        .key("blob", &[&ctx.repo.name, &ctx.rev.commit_hash, &path]);
+    let hit = state.cache.get::<CachedBlob>(cache_key.as_ref()).await;
+    let (cached, from_cache) = if let Some(hit) = hit {
+        (hit, true)
+    } else {
+        let lookup = state
+            .git_port
+            .read_blob_view(
+                ctx.repo.path.clone(),
+                ctx.rev.commit_hash.clone(),
+                path.clone(),
             )
-            .with_resolved_path(&rev, &path));
-        }
-        BlobLookup::Blob(content) => content,
+            .await
+            .map_err(|e| {
+                AppError::from_domain(e, Some(ctx.repo.clone())).with_resolved_path(&rev, &path)
+            })?;
+
+        let content = match lookup {
+            BlobLookup::Tree => {
+                return Ok(
+                    Redirect::temporary(&path_route(&repo_name, "tree", &rev, &path))
+                        .into_response(),
+                );
+            }
+            BlobLookup::Submodule => {
+                return Err(AppError::not_found(
+                    "This path is a submodule, not a file in this repository.",
+                    Some(ctx.repo),
+                )
+                .with_resolved_path(&rev, &path));
+            }
+            BlobLookup::Blob(content) => content,
+        };
+
+        let rendered = match content {
+            BlobContent::Text { size, lines } => CachedBlob::Text {
+                size,
+                lines: render_lines(&path, size, lines).await?,
+            },
+            BlobContent::Binary { size } => CachedBlob::Binary { size },
+            BlobContent::TooLarge { size } => CachedBlob::TooLarge { size },
+        };
+        (rendered, false)
     };
 
-    let html = render_blob_page(&ctx, &path, content).await?;
+    let html = render_blob_page(&ctx, &path, &cached)?;
+    if !from_cache && let Some(key) = cache_key {
+        state.cache.put(key, cached);
+    }
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, false, false);
     Ok(response)
@@ -107,61 +144,71 @@ pub async fn preview_handler(
         return Ok(not_modified_response(&etag, false, false));
     }
 
-    let lookup = state
-        .git_port
-        .read_preview(
-            ctx.repo.path.clone(),
-            ctx.rev.clone(),
-            ctx.repo.name.clone(),
-            path.clone(),
-        )
-        .await
-        .map_err(|e| {
-            AppError::from_domain(e, Some(ctx.repo.clone())).with_resolved_path(&rev, &path)
-        })?;
-
-    let (size, preview_html) = match lookup {
-        PreviewLookup::Tree => {
-            return Ok(
-                Redirect::temporary(&path_route(&repo_name, "tree", &rev, &path)).into_response(),
-            );
-        }
-        PreviewLookup::Submodule => {
-            return Err(AppError::not_found(
-                "This path is a submodule, not a file in this repository.",
-                Some(ctx.repo),
+    let cache_key = state.cache.key(
+        "preview",
+        &[&ctx.repo.name, &ctx.rev.commit_hash, &ctx.rev.input, &path],
+    );
+    let hit = state.cache.get::<CachedPreview>(cache_key.as_ref()).await;
+    let (cached, from_cache) = if let Some(hit) = hit {
+        (hit, true)
+    } else {
+        let lookup = state
+            .git_port
+            .read_preview(
+                ctx.repo.path.clone(),
+                ctx.rev.clone(),
+                ctx.repo.name.clone(),
+                path.clone(),
             )
-            .with_resolved_path(&rev, &path));
+            .await
+            .map_err(|e| {
+                AppError::from_domain(e, Some(ctx.repo.clone())).with_resolved_path(&rev, &path)
+            })?;
+
+        match lookup {
+            PreviewLookup::Tree => {
+                return Ok(
+                    Redirect::temporary(&path_route(&repo_name, "tree", &rev, &path))
+                        .into_response(),
+                );
+            }
+            PreviewLookup::Submodule => {
+                return Err(AppError::not_found(
+                    "This path is a submodule, not a file in this repository.",
+                    Some(ctx.repo),
+                )
+                .with_resolved_path(&rev, &path));
+            }
+            PreviewLookup::NotPreviewable => {
+                return Ok(
+                    Redirect::temporary(&path_route(&repo_name, "blob", &rev, &path))
+                        .into_response(),
+                );
+            }
+            PreviewLookup::Html { size, html } => (CachedPreview { size, html }, false),
         }
-        PreviewLookup::NotPreviewable => {
-            return Ok(
-                Redirect::temporary(&path_route(&repo_name, "blob", &rev, &path)).into_response(),
-            );
-        }
-        PreviewLookup::Html { size, html } => (size, html),
     };
 
-    let html = render_preview_page(&ctx, &path, size, preview_html)?;
+    let html = render_preview_page(&ctx, &path, cached.size, &cached.html)?;
+    if !from_cache && let Some(key) = cache_key {
+        state.cache.put(key, cached);
+    }
     let mut response = Html(html).into_response();
     apply_cache_headers(&mut response, &etag, false, false);
     Ok(response)
 }
 
-async fn render_blob_page(
+fn render_blob_page(
     ctx: &RepoContext,
     path: &str,
-    content: BlobContent,
+    content: &CachedBlob,
 ) -> Result<String, AppError> {
     let previewable = is_preview_path(path)
-        && matches!(&content, BlobContent::Text { size, .. } if *size <= PREVIEW_LIMIT);
+        && matches!(content, CachedBlob::Text { size, .. } if *size <= PREVIEW_LIMIT);
     let (too_large, loc, size, lines) = match content {
-        BlobContent::Text { size, lines } => {
-            let loc = lines.len();
-            let rendered = render_lines(path, size, lines).await?;
-            (false, loc, size, Some(rendered))
-        }
-        BlobContent::Binary { size } => (false, 0, size, None),
-        BlobContent::TooLarge { size } => (true, 0, size, None),
+        CachedBlob::Text { size, lines } => (false, lines.len(), *size, Some(lines.as_slice())),
+        CachedBlob::Binary { size } => (false, 0, *size, None),
+        CachedBlob::TooLarge { size } => (true, 0, *size, None),
     };
     super::render(&BlobTemplate {
         layout: Layout::new(PageFrame::Path {
@@ -185,7 +232,7 @@ fn render_preview_page(
     ctx: &RepoContext,
     path: &str,
     size: usize,
-    html: String,
+    html: &str,
 ) -> Result<String, AppError> {
     super::render(&PreviewTemplate {
         layout: Layout::new(PageFrame::Path {

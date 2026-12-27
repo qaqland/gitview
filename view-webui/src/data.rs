@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use derive_more::Display;
+use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
 use crate::format::human_size;
@@ -122,19 +123,19 @@ pub fn short_hash(hash: &str) -> String {
     hash.chars().take(8).collect()
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TreeData {
     pub entries: Vec<TreeEntryView>,
     pub readme: Option<ReadmeView>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReadmeView {
     pub path: String,
     pub html: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TreeEntryView {
     pub name: String,
     pub mode: String,
@@ -142,7 +143,7 @@ pub struct TreeEntryView {
     pub size: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EntryKind {
     Tree,
     Blob,
@@ -179,7 +180,7 @@ pub enum RawBlobLookup {
     Blob { bytes: Vec<u8>, is_text: bool },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommitInfo {
     pub hash: String,
     pub short_hash: String,
@@ -198,20 +199,20 @@ pub struct LogPage {
     pub next_after: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineStats {
     pub additions: usize,
     pub deletions: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiffLineStats {
     Complete(LineStats),
     Partial(LineStats),
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiffLineKind {
     Header,
     Hunk,
@@ -220,13 +221,13 @@ pub enum DiffLineKind {
     Context,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatchLine {
     pub kind: DiffLineKind,
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Display)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Display, Serialize, Deserialize)]
 pub enum DiffTruncation {
     #[display("Only the first {limit} files are listed.")]
     Files { limit: usize },
@@ -251,7 +252,7 @@ pub enum DiffTruncation {
     LineLength { limit: usize },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Display)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Display, Serialize, Deserialize)]
 pub enum FileDiffNotice {
     #[display("Binary file diff is not displayed.")]
     Binary,
@@ -275,7 +276,7 @@ impl FileDiffNotice {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChangedFile {
     pub path: String,
     pub old_path: Option<String>,
@@ -286,7 +287,7 @@ pub struct ChangedFile {
     pub notice: Option<FileDiffNotice>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommitDiffView {
     pub commit: CommitInfo,
     pub files_changed: usize,

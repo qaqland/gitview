@@ -10,6 +10,7 @@ use axum::{
     routing::get,
 };
 
+use crate::cache::DiskCache;
 use crate::config::{self, AppConfig, Cli};
 use crate::data::{GitRepository, RepositoryPort, SqliteRepository};
 use crate::error::AppError;
@@ -19,14 +20,25 @@ use crate::page;
 pub struct AppState {
     pub repo_port: SqliteRepository,
     pub git_port: GitRepository,
+    pub cache: DiskCache,
     pub config: Arc<ArcSwap<AppConfig>>,
 }
 
 impl AppState {
     pub fn new(repo_port: SqliteRepository, git_port: GitRepository, config: AppConfig) -> Self {
+        Self::with_cache(repo_port, git_port, DiskCache::disabled(), config)
+    }
+
+    pub fn with_cache(
+        repo_port: SqliteRepository,
+        git_port: GitRepository,
+        cache: DiskCache,
+        config: AppConfig,
+    ) -> Self {
         Self {
             repo_port,
             git_port,
+            cache,
             config: Arc::new(ArcSwap::from_pointee(config)),
         }
     }
@@ -51,10 +63,16 @@ impl AppState {
             }
         };
         let old = self.config.load_full();
-        if next.database != old.database || next.bind != old.bind {
-            tracing::warn!("changes to database or bind need a restart");
+        if next.database != old.database
+            || next.bind != old.bind
+            || next.cache_dir != old.cache_dir
+            || next.cache_max_bytes != old.cache_max_bytes
+        {
+            tracing::warn!("changes to server settings (database, bind, cache) need a restart");
             next.database.clone_from(&old.database);
             next.bind.clone_from(&old.bind);
+            next.cache_dir.clone_from(&old.cache_dir);
+            next.cache_max_bytes = old.cache_max_bytes;
         }
         next.generation = old.generation + 1;
         let next = Arc::new(next);

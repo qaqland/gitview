@@ -13,6 +13,7 @@ use tokio::net::TcpListener;
 use tower_http::normalize_path::NormalizePath;
 use tracing_subscriber::EnvFilter;
 
+use app::cache::DiskCache;
 use app::config::{AppConfig, Cli};
 use app::data::{GitRepository, SqliteRepository};
 use app::web::{AppState, router};
@@ -71,17 +72,26 @@ async fn main() -> Result<()> {
         return Ok(());
     };
     let config = AppConfig::load(&cli)?;
+    let cache = match config.cache_dir.as_deref() {
+        Some(dir) => DiskCache::open(dir, config.cache_max_bytes)?,
+        None => DiskCache::disabled(),
+    };
     tracing::info!(
         version = app::VERSION,
         config = %config.source,
         database = %config.database,
+        cache = cache
+            .dir()
+            .map(|p| p.display().to_string())
+            .as_deref()
+            .unwrap_or("disabled"),
         "starting"
     );
 
     let repo_port = SqliteRepository::new(&config.database)?;
     let git_port = GitRepository::new();
     let bind: SocketAddr = config.bind.parse()?;
-    let state = AppState::new(repo_port, git_port, config);
+    let state = AppState::with_cache(repo_port, git_port, cache.clone(), config);
     state.warn_config_problems().await;
     // Initialize syntax/theme OnceLocks before accepting requests so the first
     // request never pays cold-start latency or blocks an async worker.
@@ -102,6 +112,7 @@ async fn main() -> Result<()> {
     axum::serve(listener, ServiceExt::<Request>::into_make_service(app))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    cache.flush().await;
     tracing::info!("shutdown complete");
     Ok(())
 }

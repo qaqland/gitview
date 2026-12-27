@@ -47,11 +47,13 @@ impl std::fmt::Display for ConfigSource {
     }
 }
 
-/// Effective settings. `database` and `bind` are fixed at startup; `site` is reloadable.
+/// Effective settings. `database`, `bind` and cache settings are fixed at startup; `site` is reloadable.
 #[derive(Clone, Debug, Default)]
 pub struct AppConfig {
     pub database: String,
     pub bind: String,
+    pub cache_dir: Option<PathBuf>,
+    pub cache_max_bytes: u64,
     pub source: ConfigSource,
     pub site: SiteConfig,
     /// Counts reloads; part of every HTML ETag.
@@ -78,9 +80,15 @@ impl AppConfig {
             .or(server.bind.as_ref())
             .cloned()
             .unwrap_or_else(|| "127.0.0.1:3000".to_string());
+        let cache_dir = server.cache_dir.clone();
+        let cache_max_mb = server.cache_max_mb.unwrap_or(crate::cache::DEFAULT_MAX_MB);
+        anyhow::ensure!(cache_max_mb > 0, "server.cache_max_mb must be at least 1");
+        let cache_max_bytes = cache_max_mb.saturating_mul(1024 * 1024);
         Ok(Self {
             database,
             bind,
+            cache_dir,
+            cache_max_bytes,
             source,
             site,
             generation: 0,
@@ -102,6 +110,8 @@ pub struct SiteConfig {
 struct ServerTable {
     database: Option<String>,
     bind: Option<String>,
+    cache_dir: Option<PathBuf>,
+    cache_max_mb: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -342,6 +352,13 @@ impl SiteConfig {
                 .into_os_string()
                 .into_string()
                 .map_err(|path| anyhow::anyhow!("database path is not UTF-8: {path:?}"))?;
+        }
+        if let Some(cache_dir) = &mut config.server.cache_dir {
+            anyhow::ensure!(
+                !cache_dir.as_os_str().is_empty(),
+                "server.cache_dir must not be empty"
+            );
+            *cache_dir = base.join(&*cache_dir);
         }
         if let Some(readme) = &mut config.site.readme {
             *readme = base.join(&*readme);
@@ -842,5 +859,44 @@ mod tests {
             "#,
         );
         assert_eq!(shadowed.tracker("x").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cache_options_resolve_relative_dir_and_validate_max_mb() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("gitview.lua");
+        std::fs::write(
+            &file,
+            r#"
+            server {
+                database = "view.db",
+                cache_dir = "cache",
+                cache_max_mb = 128,
+            }
+            "#,
+        )
+        .unwrap();
+        let cfg = AppConfig::load(&Cli {
+            config: Some(file.clone()),
+            ..Cli::default()
+        })
+        .unwrap();
+        assert_eq!(cfg.cache_dir, Some(dir.path().join("cache")));
+        assert_eq!(cfg.cache_max_bytes, 128 * 1024 * 1024);
+
+        for bad in [
+            r#"server { database = "view.db", cache_dir = "" }"#,
+            r#"server { database = "view.db", cache_dir = "cache", cache_max_mb = 0 }"#,
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(
+                AppConfig::load(&Cli {
+                    config: Some(file.clone()),
+                    ..Cli::default()
+                })
+                .is_err(),
+                "{bad}"
+            );
+        }
     }
 }

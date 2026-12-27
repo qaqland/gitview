@@ -13,6 +13,7 @@ arc-swap = "1"
 askama = "0.16"
 async-trait = "0.1"
 axum = "0.8"
+bincode = "1"
 comrak = { version = "1.4", default-features = false }
 deadpool-sqlite = "0.15"
 derive_more = { version = "2", default-features = false, features = ["display"] }
@@ -27,6 +28,7 @@ regex = "1"
 regex-syntax = "0.8"
 rusqlite = "0.43"
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
 syntect = { version = "5.3", default-features = false, features = ["default-themes", "html", "regex-onig"] }
 thiserror = "2"
 time = { version = "0.3", features = ["formatting"] }
