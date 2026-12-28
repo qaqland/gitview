@@ -15,12 +15,14 @@ use crate::config::{self, AppConfig, Cli};
 use crate::data::{GitRepository, RepositoryPort, SqliteRepository};
 use crate::error::AppError;
 use crate::page;
+use crate::timing::HttpMetrics;
 
 #[derive(Clone)]
 pub struct AppState {
     pub repo_port: SqliteRepository,
     pub git_port: GitRepository,
     pub cache: DiskCache,
+    pub http_metrics: Arc<HttpMetrics>,
     pub config: Arc<ArcSwap<AppConfig>>,
 }
 
@@ -39,6 +41,7 @@ impl AppState {
             repo_port,
             git_port,
             cache,
+            http_metrics: Arc::new(HttpMetrics::default()),
             config: Arc::new(ArcSwap::from_pointee(config)),
         }
     }
@@ -140,7 +143,10 @@ pub fn router(state: AppState) -> Router {
             state.clone(),
             config::scope_request,
         ))
-        .layer(middleware::from_fn(crate::timing::scope_request))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state.http_metrics),
+            crate::timing::scope_request,
+        ))
         .with_state(state)
 }
 
