@@ -1713,12 +1713,9 @@ backfill_first_depths(struct backfill_index *idx)
 	free(trail.items);
 }
 
-static struct backfill_index *
-build_backfill_index(void)
+static int64_t *
+load_backfill_commits(struct backfill_index *idx)
 {
-	struct backfill_index *idx = xcalloc(1, sizeof(*idx));
-	struct backfill_index *result = NULL;
-
 	sqlite3_stmt *stmt = stmts[STMT_BACKFILL_LOAD_COMMITS];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, repository_id);
@@ -1760,16 +1757,22 @@ build_backfill_index(void)
 
 	idx->commit_ids = commit_ids;
 	idx->num_commits = num;
+	return parent_ids;
+}
 
-	if (num == 0)
-		goto cleanup;
-
-	idmap_init(&idx->idmap, num);
-	for (uint32_t i = 0; i < num; i++)
+static void
+build_backfill_idmap(struct backfill_index *idx)
+{
+	idmap_init(&idx->idmap, idx->num_commits);
+	for (uint32_t i = 0; i < idx->num_commits; i++)
 		idmap_put(&idx->idmap, idx->commit_ids[i], i);
+}
 
-	CALLOC_ARRAY(idx->parent_local, num);
-	for (uint32_t i = 0; i < num; i++) {
+static void
+build_parent_locals(struct backfill_index *idx, const int64_t *parent_ids)
+{
+	CALLOC_ARRAY(idx->parent_local, idx->num_commits);
+	for (uint32_t i = 0; i < idx->num_commits; i++) {
 		idx->parent_local[i] = UINT32_MAX;
 		int64_t parent_id = parent_ids[i];
 		if (!parent_id)
@@ -1781,14 +1784,24 @@ build_backfill_index(void)
 			    parent_id);
 		idx->parent_local[i] = parent_local;
 	}
+}
 
-	result = idx;
+static struct backfill_index *
+build_backfill_index(void)
+{
+	struct backfill_index *idx = xcalloc(1, sizeof(*idx));
+	int64_t *parent_ids = load_backfill_commits(idx);
 
-cleanup:
-	free(parent_ids);
-	if (!result)
+	if (idx->num_commits == 0) {
+		free(parent_ids);
 		backfill_index_free(idx);
-	return result;
+		return NULL;
+	}
+
+	build_backfill_idmap(idx);
+	build_parent_locals(idx, parent_ids);
+	free(parent_ids);
+	return idx;
 }
 
 struct backfill_buf {
