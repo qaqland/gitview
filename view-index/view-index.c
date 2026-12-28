@@ -745,7 +745,7 @@ db_step(sqlite3_stmt *stmt)
 #define DB_WAL_AUTOCHECKPOINT 16384
 #endif
 
-// Test-only hooks, compiled in with meson -Dtest_hooks=true.
+// Test-only hooks, compiled into view-index-test with -DVIEW_INDEX_TEST.
 enum test_phase {
 	TEST_NONE,
 	TEST_WALK,     // walk committed, backfill not started
@@ -1061,7 +1061,7 @@ static void
 db_batch_begin(void)
 {
 	if (db_batch_count == 0)
-		db_exec("BEGIN TRANSACTION");
+		db_exec("BEGIN IMMEDIATE");
 }
 
 static void
@@ -1452,8 +1452,6 @@ insert_changes_for_commit(int64_t commit_id, struct commit *commit)
 	opt.output_format = DIFF_FORMAT_NO_OUTPUT;
 	diff_setup_done(&opt);
 
-	repo_parse_commit(the_repository, commit);
-
 	// Only diff against the first parent.
 	if (commit->parents)
 		diff_tree_oid(&commit->parents->item->object.oid,
@@ -1472,9 +1470,6 @@ insert_changes_for_commit(int64_t commit_id, struct commit *commit)
 		const char *path = p->two->path ? p->two->path : p->one->path;
 
 		int64_t path_id = get_or_insert_path_id(path);
-		if (!path_id)
-			goto cleanup;
-
 		insert_change_row(commit_id, path_id, path);
 
 		const char *slash = strchr(path, '/');
@@ -1495,14 +1490,10 @@ insert_changes_for_commit(int64_t commit_id, struct commit *commit)
 
 			strset_add(&dir_set, dir.buf);
 			int64_t dir_id = get_or_insert_path_id(dir.buf);
-			if (!dir_id)
-				goto cleanup;
-
 			insert_change_row(commit_id, dir_id, dir.buf);
 		}
 	}
 
-cleanup:
 	strbuf_release(&dir);
 	strset_clear(&dir_set);
 	diff_flush(&opt);
@@ -1930,7 +1921,7 @@ decode_oid(unsigned char *dst, const char *hex)
 }
 
 static uint64_t
-estimate_commit_count(void)
+count_repo_commits(void)
 {
 	sqlite3_stmt *stmt = stmts[STMT_BACKFILL_COUNT_COMMITS];
 	sqlite3_reset(stmt);
@@ -1967,7 +1958,7 @@ load_backfill_commits(struct backfill_index *idx,
 		      struct backfill_hashes *hashes)
 {
 	phase_status("counting");
-	uint64_t count = estimate_commit_count();
+	uint64_t count = count_repo_commits();
 	phase_status(NULL);
 	if (count >= UINT32_MAX)
 		err("backfill index reached UINT32_MAX commits");

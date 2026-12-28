@@ -25,6 +25,8 @@ if not fs.exists('git/libgit.a')
     error('libgit.a not found. Run "make libgit" first.')
 endif
 
+cc = meson.get_compiler('c')
+
 libgit = declare_dependency(
     include_directories: [
         include_directories('git'),
@@ -40,14 +42,19 @@ libgit = declare_dependency(
         '-DSHA1_DC',
         '-DSHA256_BLK',
     ],
-    dependencies: meson.get_compiler('c').find_library(
+    dependencies: cc.find_library(
         'git',
         dirs: [root / 'git'],
         static: true,
     ),
 )
 
-deps = [dependency('sqlite3'), dependency('zlib'), libgit]
+deps = [
+    dependency('sqlite3'),
+    dependency('zlib'),
+    cc.find_library('m', required: false),
+    libgit,
+]
 
 exe = executable(
     'view-index',
