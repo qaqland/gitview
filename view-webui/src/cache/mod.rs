@@ -74,6 +74,115 @@ impl CacheKey {
     }
 }
 
+/// Disk cache counters and capacity gauges. `entries` and `bytes` are
+/// approximate gauges reconciled on eviction sweeps (and start from 0 until the
+/// initial background scan completes).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CacheStatsSnapshot {
+    pub hits: u64,
+    pub misses: u64,
+    pub blocked: u64,
+    pub writes: u64,
+    pub skipped_oversized: u64,
+    pub skipped_busy: u64,
+    pub evictions: u64,
+    pub evicted: u64,
+    pub entries: u64,
+    pub bytes: u64,
+    pub max_bytes: u64,
+}
+
+impl CacheStatsSnapshot {
+    /// Returns counter deltas since `prev`, keeping current instantaneous capacity gauges.
+    pub fn delta(&self, prev: &Self) -> Self {
+        Self {
+            hits: self.hits.saturating_sub(prev.hits),
+            misses: self.misses.saturating_sub(prev.misses),
+            blocked: self.blocked.saturating_sub(prev.blocked),
+            writes: self.writes.saturating_sub(prev.writes),
+            skipped_oversized: self
+                .skipped_oversized
+                .saturating_sub(prev.skipped_oversized),
+            skipped_busy: self.skipped_busy.saturating_sub(prev.skipped_busy),
+            evictions: self.evictions.saturating_sub(prev.evictions),
+            evicted: self.evicted.saturating_sub(prev.evicted),
+            entries: self.entries,
+            bytes: self.bytes,
+            max_bytes: self.max_bytes,
+        }
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.hits == 0
+            && self.misses == 0
+            && self.blocked == 0
+            && self.writes == 0
+            && self.skipped_oversized == 0
+            && self.skipped_busy == 0
+            && self.evictions == 0
+            && self.evicted == 0
+    }
+}
+
+#[derive(Default)]
+struct CacheMetrics {
+    hits: AtomicU64,
+    misses: AtomicU64,
+    blocked: AtomicU64,
+    writes: AtomicU64,
+    skipped_oversized: AtomicU64,
+    skipped_busy: AtomicU64,
+    evictions: AtomicU64,
+    evicted: AtomicU64,
+}
+
+impl CacheMetrics {
+    fn snapshot(&self, entries: u64, bytes: u64, max_bytes: u64) -> CacheStatsSnapshot {
+        CacheStatsSnapshot {
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+            blocked: self.blocked.load(Ordering::Relaxed),
+            writes: self.writes.load(Ordering::Relaxed),
+            skipped_oversized: self.skipped_oversized.load(Ordering::Relaxed),
+            skipped_busy: self.skipped_busy.load(Ordering::Relaxed),
+            evictions: self.evictions.load(Ordering::Relaxed),
+            evicted: self.evicted.load(Ordering::Relaxed),
+            entries,
+            bytes,
+            max_bytes,
+        }
+    }
+
+    fn record_read(&self, hit: bool) {
+        if hit {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn inc_blocked(&self) {
+        self.blocked.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn inc_writes(&self) {
+        self.writes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn inc_oversized(&self) {
+        self.skipped_oversized.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn inc_busy(&self) {
+        self.skipped_busy.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_eviction(&self, removed: u64) {
+        self.evictions.fetch_add(1, Ordering::Relaxed);
+        self.evicted.fetch_add(removed, Ordering::Relaxed);
+    }
+}
+
 struct CacheState {
     filter: Option<DoorKeeper>, // None only in tests
     in_flight: HashSet<[u8; 32]>,
@@ -86,7 +195,9 @@ struct Inner {
     max_bytes: u64,
     max_entry_bytes: usize,
     total_bytes: AtomicU64,
+    entry_count: AtomicU64,
     evicting: AtomicBool,
+    metrics: CacheMetrics,
     state: Mutex<CacheState>,
     write_sem: Arc<Semaphore>,
     tmp_seq: AtomicU64,
@@ -180,7 +291,9 @@ impl DiskCache {
             max_bytes,
             max_entry_bytes,
             total_bytes: AtomicU64::new(0),
+            entry_count: AtomicU64::new(0),
             evicting: AtomicBool::new(false),
+            metrics: CacheMetrics::default(),
             state: Mutex::new(CacheState {
                 filter: filtered.then(DoorKeeper::new),
                 in_flight: HashSet::new(),
@@ -240,30 +353,30 @@ impl DiskCache {
             let opts = bincode_options(inner.max_entry_bytes);
             let payload_size = match opts.serialized_size(&value) {
                 Ok(size) => size,
+                Err(err) if matches!(*err, bincode::ErrorKind::SizeLimit) => {
+                    inner.metrics.inc_oversized();
+                    return;
+                }
                 Err(err) => {
                     tracing::debug!(%err, "cache serialized_size failed");
                     return;
                 }
             };
-            if payload_size > inner.max_entry_bytes as u64 {
-                return;
-            }
-            let Ok(payload_len) = u32::try_from(payload_size) else {
-                return;
-            };
-            let mut buf = Vec::with_capacity(HEADER_LEN + payload_len as usize);
+            let mut buf = Vec::with_capacity(HEADER_LEN + payload_size as usize);
             buf.resize(HEADER_LEN, 0);
-            if let Err(err) = opts.serialize_into(&mut buf, &value) {
-                tracing::debug!(%err, "cache serialize failed");
-                return;
+            match opts.serialize_into(&mut buf, &value) {
+                Ok(()) => {}
+                Err(err) if matches!(*err, bincode::ErrorKind::SizeLimit) => {
+                    inner.metrics.inc_oversized();
+                    return;
+                }
+                Err(err) => {
+                    tracing::debug!(%err, "cache serialize failed");
+                    return;
+                }
             }
             let payload = &buf[HEADER_LEN..];
-            if payload.len() > inner.max_entry_bytes {
-                return;
-            }
-            let Ok(actual_len) = u32::try_from(payload.len()) else {
-                return;
-            };
+            let actual_len = u32::try_from(payload.len()).expect("bounded by max_entry_bytes");
             let header = build_header(&key.digest, actual_len, payload);
             buf[..HEADER_LEN].copy_from_slice(&header);
             write_entry_parts(&inner, &key, &buf, &[]);
@@ -277,11 +390,10 @@ impl DiskCache {
             return;
         };
         if bytes.len() > inner.max_entry_bytes {
+            inner.metrics.inc_oversized();
             return;
         }
-        let Ok(payload_len) = u32::try_from(bytes.len()) else {
-            return;
-        };
+        let payload_len = u32::try_from(bytes.len()).expect("bounded by max_entry_bytes");
         let Some((permit, in_flight)) = try_reserve_write(inner, &key.digest) else {
             return;
         };
@@ -310,6 +422,15 @@ impl DiskCache {
 
     pub fn dir(&self) -> Option<&Path> {
         self.inner.as_deref().map(|i| i.dir.as_path())
+    }
+
+    pub fn stats_snapshot(&self) -> Option<CacheStatsSnapshot> {
+        let inner = self.inner.as_deref()?;
+        Some(inner.metrics.snapshot(
+            inner.entry_count.load(Ordering::Relaxed),
+            inner.total_bytes.load(Ordering::Relaxed),
+            inner.max_bytes,
+        ))
     }
 }
 
@@ -361,9 +482,13 @@ fn try_reserve_write(
     if let Some(filter) = &mut st.filter
         && !filter.admit(digest)
     {
+        inner.metrics.inc_blocked();
         return None;
     }
-    let permit = Arc::clone(&inner.write_sem).try_acquire_owned().ok()?;
+    let Ok(permit) = Arc::clone(&inner.write_sem).try_acquire_owned() else {
+        inner.metrics.inc_busy();
+        return None;
+    };
     st.in_flight.insert(*digest);
     drop(st);
     Some((

@@ -60,6 +60,12 @@ pub(super) fn read_verified_file(
 }
 
 pub(super) fn read_entry<T: DeserializeOwned>(inner: &Inner, key: &CacheKey) -> Option<T> {
+    let value = read_entry_inner::<T>(inner, key);
+    inner.metrics.record_read(value.is_some());
+    value
+}
+
+fn read_entry_inner<T: DeserializeOwned>(inner: &Inner, key: &CacheKey) -> Option<T> {
     let (file, path, meta, raw) = read_verified_file(inner, key)?;
     let payload = &raw[HEADER_LEN..];
     match bincode_options(inner.max_entry_bytes).deserialize::<T>(payload) {
@@ -76,9 +82,12 @@ pub(super) fn read_entry<T: DeserializeOwned>(inner: &Inner, key: &CacheKey) -> 
 }
 
 pub(super) fn read_raw_entry(inner: &Inner, key: &CacheKey) -> Option<Bytes> {
-    let (file, path, meta, raw) = read_verified_file(inner, key)?;
-    touch_if_stale(&file, &path, &meta);
-    Some(Bytes::from(raw).slice(HEADER_LEN..))
+    let bytes = read_verified_file(inner, key).map(|(file, path, meta, raw)| {
+        touch_if_stale(&file, &path, &meta);
+        Bytes::from(raw).slice(HEADER_LEN..)
+    });
+    inner.metrics.record_read(bytes.is_some());
+    bytes
 }
 
 #[cfg(unix)]
@@ -103,6 +112,7 @@ pub(super) fn remove_if_same_file(inner: &Inner, path: &Path, read_meta: &Metada
     }
     if fs::remove_file(path).is_ok() {
         sub_counter(&inner.total_bytes, billed_bytes(read_meta.len()));
+        sub_counter(&inner.entry_count, 1);
     }
 }
 
@@ -157,7 +167,9 @@ pub(super) fn write_entry_parts(inner: &Arc<Inner>, key: &CacheKey, part1: &[u8]
     }
 
     let new_billed = billed_bytes((part1.len() + part2.len()) as u64);
+    inner.metrics.inc_writes();
     let total = inner.total_bytes.fetch_add(new_billed, Ordering::Relaxed) + new_billed;
+    inner.entry_count.fetch_add(1, Ordering::Relaxed);
 
     if total > inner.max_bytes {
         spawn_eviction(inner);
@@ -217,6 +229,7 @@ pub(super) fn is_hex_len(name: &str, expected_len: usize) -> bool {
 
 pub(super) fn evict_blocking(inner: &Inner) {
     let before_bytes = inner.total_bytes.load(Ordering::Relaxed);
+    let before_entries = inner.entry_count.load(Ordering::Relaxed);
 
     let mut entries: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
     let mut total: u64 = 0;
@@ -259,6 +272,7 @@ pub(super) fn evict_blocking(inner: &Inner) {
         }
     }
 
+    let mut count = entries.len() as u64;
     let target_bytes = (u128::from(inner.max_bytes) * u128::from(EVICT_TARGET_NUM)
         / u128::from(EVICT_TARGET_DEN)) as u64;
     if total > inner.max_bytes {
@@ -270,16 +284,22 @@ pub(super) fn evict_blocking(inner: &Inner) {
             }
             if fs::remove_file(&path).is_ok() {
                 total = total.saturating_sub(billed);
+                count = count.saturating_sub(1);
                 removed += 1;
             }
+        }
+        if removed > 0 {
+            inner.metrics.record_eviction(removed as u64);
         }
         tracing::debug!(
             removed,
             remaining_bytes = total,
+            remaining_entries = count,
             "evicted old cache entries"
         );
     }
     reconcile_counter(&inner.total_bytes, before_bytes, total);
+    reconcile_counter(&inner.entry_count, before_entries, count);
 }
 
 /// Deletes write leftovers from a crash; runs before this process writes anything.
