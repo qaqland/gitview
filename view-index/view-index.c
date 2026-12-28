@@ -483,6 +483,7 @@ enum {
 	STMT_BACKFILL_LIST_PATHS,
 	STMT_BACKFILL_PATH_COMMITS,
 	STMT_BACKFILL_UPDATE_CHANGE,
+	STMT_BACKFILL_COUNT_COMMITS,
 	STMT_BACKFILL_LOAD_COMMITS,
 	STMT_UPDATE_FIRST_DEPTH,
 
@@ -671,6 +672,11 @@ const char *texts[STMT_COUNT] = {
 		 WHERE commit_id = ?2
 		   AND path_id = ?3;
 	),
+	[STMT_BACKFILL_COUNT_COMMITS] = SQL(
+		SELECT COUNT(*)
+		  FROM commits
+		 WHERE repository_id = ?1;
+	),
 	[STMT_BACKFILL_LOAD_COMMITS] = SQL(
 		SELECT commit_id
 		     , commit_hash
@@ -688,14 +694,16 @@ const char *texts[STMT_COUNT] = {
 	[STMT_STATUS_COMMIT_COUNT] = SQL(
 		SELECT COUNT(*)
 		  FROM commits
-		 WHERE repository_id = ?1;
+		 WHERE repository_id = ?1
+		   AND commit_id <= ?2;
 	),
 	[STMT_STATUS_CHANGE_COUNT] = SQL(
 		SELECT COUNT(*)
 		  FROM changes AS cg
 		  JOIN commits AS c
 		    ON c.commit_id = cg.commit_id
-		 WHERE c.repository_id = ?1;
+		 WHERE c.repository_id = ?1
+		   AND c.commit_id <= ?2;
 	),
 	[STMT_STATUS_REF_COUNTS] = SQL(
 		SELECT ref_type
@@ -1856,7 +1864,7 @@ decode_oid(unsigned char *dst, const char *hex)
 static uint64_t
 estimate_commit_count(void)
 {
-	sqlite3_stmt *stmt = stmts[STMT_STATUS_COMMIT_COUNT];
+	sqlite3_stmt *stmt = stmts[STMT_BACKFILL_COUNT_COMMITS];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, repository_id);
 	uint64_t count = 0;
@@ -2292,6 +2300,8 @@ run_sync(const char *database, const char *name)
 static void
 run_status(const char *name)
 {
+	db_exec("BEGIN DEFERRED");
+
 	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
 	sqlite3_reset(stmt);
 	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
@@ -2302,6 +2312,7 @@ run_status(const char *name)
 
 	int64_t id = sqlite3_column_int64(stmt, 0);
 	char *path = xstrdup((const char *)sqlite3_column_text(stmt, 1));
+	int64_t published_commit_id = sqlite3_column_int64(stmt, 2); // NULL: 0
 	char synced[64] = "never";
 	if (sqlite3_column_type(stmt, 3) != SQLITE_NULL) {
 		time_t t = sqlite3_column_int64(stmt, 3);
@@ -2319,6 +2330,7 @@ run_status(const char *name)
 	stmt = stmts[STMT_STATUS_COMMIT_COUNT];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, id);
+	sqlite3_bind_int64(stmt, 2, published_commit_id);
 	if (db_step(stmt) == SQLITE_ROW)
 		commits = sqlite3_column_int64(stmt, 0);
 	sqlite3_reset(stmt);
@@ -2326,6 +2338,7 @@ run_status(const char *name)
 	stmt = stmts[STMT_STATUS_CHANGE_COUNT];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, id);
+	sqlite3_bind_int64(stmt, 2, published_commit_id);
 	if (db_step(stmt) == SQLITE_ROW)
 		changes = sqlite3_column_int64(stmt, 0);
 	sqlite3_reset(stmt);
@@ -2347,6 +2360,9 @@ run_status(const char *name)
 			err("unexpected ref_type: %d", ref_type);
 		}
 	}
+	sqlite3_reset(stmt);
+
+	db_exec("COMMIT");
 
 	printf("repository: %s\n", name);
 	printf("path:       %s\n", path);

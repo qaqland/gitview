@@ -71,20 +71,34 @@ assert_tip_staged() {
 }
 
 @test "paused sync: -l and -s work and report the previous sync" {
-	local phase dir repo tip old status_line
+	local phase dir repo tip old before_status
 	for phase in walk backfill publish; do
 		echo "phase: $phase"
 		prepare incremental
-		status_line=$("$index" -t "$dir/db" -s merges | grep '^synced:')
+		before_status=$("$index" -t "$dir/db" -s merges)
 		pause_writer
 		run timeout 5 "$index" -t "$dir/db" -l
 		assert_success
 		assert_output --partial merges
 		run timeout 5 "$index" -t "$dir/db" -s merges
 		assert_success
-		assert_output --partial "$status_line"
+		assert_output "$before_status"
 		release_writer
 	done
+}
+
+@test "killed first sync: -s ignores unpublished rows" {
+	local phase=walk dir repo tip
+	prepare first
+	pause_writer
+	kill_writer
+	assert_tip_staged
+	run "$index" -t "$dir/db" -s merges
+	assert_success
+	assert_output --partial 'synced:     never'
+	assert_output --partial 'commits:    0'
+	assert_output --partial 'changes:    0'
+	assert_output --partial 'references: 0 (branches: 0, tags: 0)'
 }
 
 @test "killed sync: the previous publication is unchanged" {
