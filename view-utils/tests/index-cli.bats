@@ -156,3 +156,33 @@ reject() {
 	chmod 755 "$d/readonly"
 	assert_failure
 }
+
+@test "index-cli: initializes schema 1.0 and reopens it silently" {
+	local db=$BATS_TEST_TMPDIR/db
+	"$index" -t "$db" -l
+	assert_equal "$(sqlite3 "$db" 'PRAGMA user_version;')" $((1 << 16))
+	run "$index" -t "$db" -l
+	assert_success
+	assert_output ''
+}
+
+@test "index-cli: rejects unversioned and incompatible schemas" {
+	local db=$BATS_TEST_TMPDIR/db
+	"$index" -t "$db" -l
+	sqlite3 "$db" 'PRAGMA user_version = 0;'
+	reject 'unsupported database schema version 0.0 (expected 1.0)' "$index" -t "$db" -l
+	sqlite3 "$db" "PRAGMA user_version = $((99 << 16));"
+	reject 'unsupported database schema version 99.0 (expected 1.0)' "$index" -t "$db" -l
+	assert_equal "$(sqlite3 "$db" 'PRAGMA user_version;')" $((99 << 16))
+}
+
+@test "index-cli: a different schema minor version warns without rewriting it" {
+	local db=$BATS_TEST_TMPDIR/db version=$(((1 << 16) | 2))
+	"$index" -t "$db" -a "$repos/linear"
+	sqlite3 "$db" "PRAGMA user_version = $version;"
+	run "$index" -t "$db" -l
+	assert_success
+	assert_output --partial 'warning: database schema version 1.2 (expected 1.0)'
+	assert_output --partial 'linear/.git'
+	assert_equal "$(sqlite3 "$db" 'PRAGMA user_version;')" "$version"
+}

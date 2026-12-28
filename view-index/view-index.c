@@ -491,12 +491,15 @@ enum {
 	STMT_STATUS_CHANGE_COUNT,
 	STMT_STATUS_REF_COUNTS,
 
-	// keep COUNT the last
-	STMT_COUNT
+	// keep COUNT after the last prepared statement
+	STMT_COUNT,
+
+	// Prepared manually.
+	STMT_CHECK_SCHEMA_VERSION,
 };
 
 // clang-format off
-const char *texts[STMT_COUNT] = {
+const char *texts[] = {
 	[STMT_INSERT_REPOSITORY] = SQL(
 		INSERT INTO repositories
 		(      repository_name
@@ -712,6 +715,11 @@ const char *texts[STMT_COUNT] = {
 		 WHERE repository_id = ?1
 		 GROUP BY ref_type;
 	),
+	[STMT_CHECK_SCHEMA_VERSION] = SQL(
+		SELECT user_version
+		     , EXISTS (SELECT 1 FROM sqlite_schema)
+		  FROM pragma_user_version;
+	),
 };
 // clang-format on
 
@@ -919,6 +927,45 @@ db_progress_hook(void *)
 	return 0;
 }
 
+#define DB_SCHEMA_MAJOR 1u
+#define DB_SCHEMA_MINOR 0u
+#define DB_SCHEMA_VERSION ((DB_SCHEMA_MAJOR << 16) | DB_SCHEMA_MINOR)
+
+static void
+db_check_version(sqlite3 *db, const char *path)
+{
+	const char *sql = texts[STMT_CHECK_SCHEMA_VERSION];
+	sqlite3_stmt *stmt;
+	int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+	if (rc != SQLITE_OK || sqlite3_step(stmt) != SQLITE_ROW)
+		err("cannot read schema version: %s", sqlite3_errmsg(db));
+	uint32_t version = (uint32_t)sqlite3_column_int(stmt, 0);
+	bool has_schema = sqlite3_column_int(stmt, 1);
+	sqlite3_finalize(stmt);
+
+	if (version == 0 && !has_schema)
+		goto stamp;
+
+	unsigned major = version >> 16, minor = version & 0xffff;
+	if (major != DB_SCHEMA_MAJOR)
+		err("unsupported database schema version %u.%u "
+		    "(expected %u.%u): %s",
+		    major, minor, DB_SCHEMA_MAJOR, DB_SCHEMA_MINOR, path);
+	if (minor != DB_SCHEMA_MINOR)
+		warning("database schema version %u.%u (expected %u.%u): %s",
+			major, minor, DB_SCHEMA_MAJOR, DB_SCHEMA_MINOR, path);
+	return;
+
+stamp:
+	char *pragma = xstrfmt("PRAGMA user_version = %u;", DB_SCHEMA_VERSION);
+	char *errmsg = NULL;
+	rc = sqlite3_exec(db, pragma, NULL, NULL, &errmsg);
+	free(pragma);
+	if (rc != SQLITE_OK)
+		err("cannot set schema version: %s",
+		    errmsg ? errmsg : sqlite3_errmsg(db));
+}
+
 static sqlite3 *
 db_open(const char *path)
 {
@@ -935,6 +982,8 @@ db_open(const char *path)
 	if (show_progress)
 		sqlite3_progress_handler(db, SQLITE_PROGRESS_STEPS,
 					 db_progress_hook, NULL);
+
+	db_check_version(db, path);
 
 	const char schema[] = {
 #embed "init.sql"
