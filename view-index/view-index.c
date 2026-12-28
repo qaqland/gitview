@@ -1367,8 +1367,8 @@ get_or_insert_path_id(const char *path)
 	rc = sqlite3_step(insert_path);
 	if (rc != SQLITE_DONE)
 		err("failed to insert path %s: %s", path, sqlite3_errmsg(conn));
-	db_batch_check();
 	path_id = sqlite3_last_insert_rowid(conn);
+	db_batch_check();
 
 cache:
 	strmap_put(&path_map, path, (void *)(intptr_t)path_id);
@@ -1470,7 +1470,8 @@ walk_commit_history(struct commit *commit, int64_t *first_commit_id)
 
 	while (stack) {
 		struct commit *c = pop_commit(&stack);
-		const char *hash = oid_to_hex(&c->object.oid);
+		char hash[GIT_MAX_HEXSZ + 1];
+		oid_to_hex_r(hash, &c->object.oid);
 
 		// If this commit is already indexed, skip it and its ancestors.
 		if (commit_exists(hash))
@@ -1480,9 +1481,11 @@ walk_commit_history(struct commit *commit, int64_t *first_commit_id)
 			err("cannot parse commit %s", hash);
 
 		// Record only the first parent in the commits table.
+		char parent_buf[GIT_MAX_HEXSZ + 1];
 		const char *parent_hash = NULL;
 		if (c->parents)
-			parent_hash = oid_to_hex(&c->parents->item->object.oid);
+			parent_hash = oid_to_hex_r(
+			    parent_buf, &c->parents->item->object.oid);
 
 		int64_t commit_id = insert_commit(hash, parent_hash);
 		insert_changes_for_commit(commit_id, c);
@@ -2016,8 +2019,10 @@ build_parent_locals(struct backfill_index *idx,
 		    hashes->parent_hashes + (size_t)i * oid_rawsz;
 		size_t s =
 		    oid_slot(hash_slots, mask, hashes->commit_hashes, key);
-		if (hash_slots[s] != 0)
-			idx->parent_local[i] = hash_slots[s] - 1;
+		if (hash_slots[s] == 0)
+			err("parent commit not found for commit %" PRId64,
+			    idx->commit_ids[i]);
+		idx->parent_local[i] = hash_slots[s] - 1;
 		phase_poll(i);
 	}
 
