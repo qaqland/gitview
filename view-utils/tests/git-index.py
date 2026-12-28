@@ -51,7 +51,8 @@ def check(db, repo_id, name):
             chain.append(ancestor)
             ancestor = parents[ancestor]
         commits.append((commit, parent, len(chain)))
-        for e in range(len(chain).bit_length()):
+        d = len(chain)
+        for e in range((d & -d).bit_length()):
             jumps.append((commit, e, chain[(1 << e) - 1]))
         for key in touched[commit]:
             previous = next((a for a in chain if key in touched[a]), commit)

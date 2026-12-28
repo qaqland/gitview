@@ -54,6 +54,7 @@ BEGIN
           JOIN ancestors AS a
             ON a.commit_id = s.ancestor_id
            AND a.exponent = s.exponent
+         WHERE (NEW.first_depth & ((1 << (s.exponent + 1)) - 1)) = 0
     )
     SELECT commit_id, exponent, ancestor_id
       FROM skip_list;

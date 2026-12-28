@@ -43,7 +43,8 @@ assert_clean() {
 		 WHERE c.commit_id IS NULL
 		    OR p.commit_id IS NULL
 		    OR c.repository_id != p.repository_id
-		    OR c.first_depth - p.first_depth != (1 << a.exponent);
+		    OR c.first_depth - p.first_depth != (1 << a.exponent)
+		    OR (c.first_depth & ((1 << a.exponent) - 1)) != 0;
 		SELECT 'bad change'
 		     , x.commit_id
 		  FROM changes AS x
