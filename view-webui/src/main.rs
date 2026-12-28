@@ -106,6 +106,7 @@ async fn main() -> Result<()> {
 
     let listener = TcpListener::bind(bind).await?;
     let bind = listener.local_addr().unwrap_or(bind);
+    let summary_logger = app::stats::spawn_summary_logger(&state)?;
     tracing::info!(%bind, "listening");
     // Outside the router: trimming must happen before route matching.
     let app = NormalizePath::trim_trailing_slash(router(state));
@@ -113,6 +114,7 @@ async fn main() -> Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     cache.flush().await;
+    summary_logger.shutdown().await;
     tracing::info!("shutdown complete");
     Ok(())
 }
