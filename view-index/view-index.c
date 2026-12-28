@@ -1208,7 +1208,7 @@ run_add(const char *arg)
 
 	name = determine_repository_name(path);
 
-	// 5. check if name already exists
+	// 5. check for existing name or path
 	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
 	sqlite3_reset(stmt);
 	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
@@ -1216,11 +1216,27 @@ run_add(const char *arg)
 	if (rc == SQLITE_ROW) {
 		const char *existing_path =
 		    (const char *)sqlite3_column_text(stmt, 1);
-		printf("repository '%s' already exists at: %s\n", name,
-		       existing_path);
+		if (strcmp(existing_path, gitdir))
+			err("repository '%s' already exists at: %s", name,
+			    existing_path);
+		warning("repository '%s' already exists at: %s", name,
+			existing_path);
 		sqlite3_reset(stmt);
 		goto out;
 	}
+	sqlite3_reset(stmt);
+
+	stmt = stmts[STMT_GET_REPOSITORY_BY_PATH];
+	sqlite3_reset(stmt);
+	sqlite3_bind_text(stmt, 1, gitdir, -1, SQLITE_STATIC);
+	rc = db_step(stmt);
+	if (rc == SQLITE_ROW) {
+		const char *existing_name =
+		    (const char *)sqlite3_column_text(stmt, 1);
+		err("repository path '%s' is already registered as '%s'",
+		    gitdir, existing_name);
+	}
+	sqlite3_reset(stmt);
 
 	// 6. insert repository metadata into database
 	stmt = stmts[STMT_INSERT_REPOSITORY];

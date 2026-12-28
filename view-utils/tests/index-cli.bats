@@ -67,11 +67,9 @@ reject() {
 	git clone -q "$repos/linear" "$d/work"
 	"$index" -t "$db" -a "$d/work"
 	git clone -q --mirror "$d/work" "$d/other/work.git"
-	run "$index" -t "$db" -a "$d/other/work.git"
-	assert_success
-	assert_output --partial 'already exists'
+	reject 'already exists' "$index" -t "$db" -a "$d/other/work.git"
 	git -C "$d/work" config repo.name renamed
-	reject 'failed to add repository' "$index" -t "$db" -a "$d/work"
+	reject 'already registered' "$index" -t "$db" -a "$d/work"
 	reject 'not a git repository' "$index" -t "$db" -a "$d"
 	run "$index" -t "$db" -a "$d/missing"
 	assert_failure
