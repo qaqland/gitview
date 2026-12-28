@@ -2382,6 +2382,7 @@ main(int argc, char *const argv[])
 	const char *database = NULL;
 	int i = 0;
 	unsigned mode = 0;
+	int modes = 0;
 
 	git_warning = get_warn_routine();
 	git_error = get_error_routine();
@@ -2394,18 +2395,22 @@ main(int argc, char *const argv[])
 		case 'a':
 			path = optarg;
 			mode |= MODE_ADD;
+			modes++;
 			break;
 		case 't':
 			database = optarg;
 			break;
 		case 's':
 			mode |= MODE_STATUS;
+			modes++;
 			break;
 		case 'r':
 			mode |= MODE_REMOVE;
+			modes++;
 			break;
 		case 'l':
 			mode |= MODE_LIST;
+			modes++;
 			break;
 		case 'v':
 			printf("view-index %s (libgit.a %s)\n", GITVIEW_VERSION,
@@ -2420,15 +2425,14 @@ main(int argc, char *const argv[])
 		}
 	}
 
-	if (mode & (mode - 1))
+	if (modes > 1)
 		err("only one mode option may be given");
 	if (!mode)
 		mode = MODE_SYNC;
 
-	if (database == NULL) {
-		database = getenv("VIEW_DATABASE");
-	}
 	if (database == NULL)
+		database = getenv("VIEW_DATABASE");
+	if (!database || !*database)
 		err("database path not specified");
 
 	if (mode & (MODE_ADD | MODE_LIST)) {

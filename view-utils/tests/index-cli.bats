@@ -22,6 +22,8 @@ reject() {
 @test "index-cli: -t overrides VIEW_DATABASE and creates an empty database" {
 	local db=$BATS_TEST_TMPDIR/'space db' other=$BATS_TEST_TMPDIR/unused
 	reject 'database path' env -u VIEW_DATABASE "$index" -l
+	reject 'database path' env VIEW_DATABASE='' "$index" -l
+	reject 'database path' env VIEW_DATABASE="$other" "$index" -t '' -l
 	run env VIEW_DATABASE="$other" "$index" -t "$db" -l
 	assert_success
 	assert_output ''
@@ -42,6 +44,7 @@ reject() {
 	reject 'only one mode' "$index" -t "$db" -s -r missing
 	reject 'only one mode' "$index" -t "$db" -r -a x
 	reject 'only one mode' "$index" -t "$db" -l -s missing
+	reject 'only one mode' "$index" -t "$db" -a x -a y
 }
 
 @test "index-cli: registration normalizes worktree, .git and symlink paths" {
