@@ -2158,12 +2158,14 @@ backfill_repository(int64_t published_commit_id, int64_t first_commit_id)
 	CALLOC_ARRAY(buf.bitmap, bitmap_size);
 
 	uint64_t changes_updated = 0;
+	phase_status("backfilling");
 	for (size_t i = 0; i < path_total; i++) {
 		changes_updated += backfill_one_path(
 		    path_ids[i], published_commit_id, idx, &buf);
 		phase_update(i + 1);
 	}
 	db_batch_flush();
+	phase_status(NULL);
 	phase_result(changes_updated, "change");
 	phase_end("updated");
 
@@ -2222,6 +2224,7 @@ run_sync(const char *database, const char *name)
 	phase_begin("walk", "new commit", 0);
 	int64_t first_commit_id = 0;
 	int64_t last_commit_id = 0;
+	phase_status("walking");
 	for (size_t i = 0; i < snapshot.nr; i++) {
 		struct commit *commit =
 		    lookup_commit(the_repository, &snapshot.items[i].oid);
@@ -2229,6 +2232,7 @@ run_sync(const char *database, const char *name)
 		if (last)
 			last_commit_id = last; // later walks insert larger ids
 	}
+	phase_status(NULL);
 	phase_end(NULL);
 
 	strmap_clear(&path_map, 0);
