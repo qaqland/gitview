@@ -612,7 +612,7 @@ const char *texts[STMT_COUNT] = {
 		    (?1);
 	),
 	[STMT_INSERT_CHANGE] = SQL(
-		INSERT INTO changes
+		INSERT OR IGNORE INTO changes
 		(      commit_id
 		     , path_id
 		     , repository_id

@@ -58,6 +58,29 @@ load helper.bash
 	GIT_DIR=$repo/.git python3 -B "$test_root/git-index.py" "$db" 1 edges
 }
 
+@test "index: malformed tree with duplicate entries does not fail sync" {
+	local repo=$BATS_TEST_TMPDIR/dup db=$BATS_TEST_TMPDIR/db b1 b2 tree commit
+	git init -q -b main "$repo"
+	cd "$repo"
+	export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=test@example.invalid GIT_AUTHOR_DATE='1800000000 +0000'
+	export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL GIT_COMMITTER_DATE=$GIT_AUTHOR_DATE
+	b1=$(printf 'first\n' | git hash-object -w --stdin)
+	b2=$(printf 'second\n' | git hash-object -w --stdin)
+	tree=$(python3 -c '
+import sys
+b1, b2 = bytes.fromhex(sys.argv[1]), bytes.fromhex(sys.argv[2])
+sys.stdout.buffer.write(b"100644 dup.txt\0" + b1 + b"100644 dup.txt\0" + b2)
+' "$b1" "$b2" | git hash-object -t tree --literally -w --stdin)
+	commit=$(git commit-tree "$tree" -m duplicate)
+	git update-ref refs/heads/main "$commit"
+	"$index" -t "$db" -a "$repo"
+	run "$index" -t "$db" dup
+	assert_success
+	assert_clean "$db"
+	assert_equal "$(sqlite3 "$db" 'SELECT COUNT(*) FROM changes;')" 1
+	assert_equal "$("$query" -t "$db" dup -- dup.txt)" "$commit"
+}
+
 @test "index: explicit SHA-1 and SHA-256 fixtures agree with Git" {
 	local repo fmt len expected
 	for repo in paths-sha1 paths-sha256 refs-sha1 refs-sha256; do
