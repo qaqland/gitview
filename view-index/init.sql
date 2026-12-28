@@ -60,12 +60,13 @@ BEGIN
       FROM skip_list;
 END;
 
-CREATE INDEX IF NOT EXISTS idx_commit_hash
+CREATE UNIQUE INDEX IF NOT EXISTS idx_commit_hash
     ON commits (
        repository_id
      , commit_hash
        );
 
+-- Implicitly ordered by (repository_id, commit_id) for discard and backfill.
 CREATE INDEX IF NOT EXISTS idx_commits_repo
     ON commits (
        repository_id
@@ -91,7 +92,6 @@ CREATE TABLE IF NOT EXISTS changes
      , first_depth      INTEGER -- copied from commits by the backfill
      , repository_id    INTEGER NOT NULL
      , PRIMARY KEY (commit_id, path_id)
-     , FOREIGN KEY (last_commit_id) REFERENCES commits(commit_id)
 ) WITHOUT ROWID, STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_changes_path_depth
@@ -104,7 +104,7 @@ CREATE INDEX IF NOT EXISTS idx_changes_path_depth
 
 CREATE TABLE IF NOT EXISTS refs
 (      full_name        TEXT    NOT NULL  -- e.g. refs/heads/fix/issue-1
-     , show_name        TEXT    NOT NULL  -- e.g. fix:issue-1
+     , show_name        TEXT    NOT NULL  -- e.g. fix/issue-1
      , commit_id        INTEGER NOT NULL  -- always commit_id
      , ref_time         INTEGER NOT NULL  -- commit timestamp
      , ref_type         INTEGER NOT NULL  -- 0 is branch, 1 is tag
@@ -121,12 +121,5 @@ CREATE INDEX IF NOT EXISTS idx_refs_list
      , ref_time DESC
      , show_name
        );
-
-CREATE INDEX IF NOT EXISTS idx_refs_dirty
-    ON refs (
-       repository_id
-     , is_dirty
-       )
- WHERE is_dirty IS NOT NULL;
 
 -- vim: set expandtab ts=4:
