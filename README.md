@@ -34,20 +34,20 @@ view-webui -t /srv/gv/view.db -b 127.0.0.1:3000  # serve
 
 ## Benchmark
 
-`aports`: 24,247 files, 269,144 commits (263,440 first-parent), 1.8 files
-changed per commit on average. Indexing takes 128 s and produces a 242 MB
-database, peaking at 880 MB RSS. A single query peaks at 3.3 MB. `(N)` is the
-number of first-parent commits that touched the path: the smaller it is, the
-further `git log` must walk to collect `-n 10`, which is why the speedup grows
-down the table.
+`aports`: 24,319 files, 303,155 indexed commits across branches and tags
+(264,674 first-parent on `master`), 1.8 files changed per commit on average.
+Indexing takes 125 s and produces a 126 MiB database, peaking at 884 MiB RSS.
+A single query peaks at 3.1 MiB. `(N)` is the number of first-parent commits
+that touched the path: the smaller it is, the further `git log` must walk to
+collect `-n 10`, which is why the speedup grows down the table.
 
 | path                              | `git log` | `view-query` | speedup |
 | --------------------------------- | --------- | ------------ | ------- |
-| `main/dpkg/` (109)                | 0.04 s    | 0.19 ms      | 210x    |
-| `community/xmake/APKBUILD` (20)   | 0.28 s    | 0.19 ms      | 1,500x  |
-| `community/wmenu/APKBUILD` (7)    | 0.42 s    | 0.19 ms      | 2,200x  |
-| `community/cargo-flamegraph/` (6) | 1.88 s    | 0.19 ms      | 9,900x  |
-| `main/bats-file/APKBUILD` (1)     | 0.27 s    | 0.18 ms      | 1,500x  |
+| `main/dpkg/` (109)                | 0.05 s    | 0.19 ms      | 260x    |
+| `community/xmake/APKBUILD` (20)   | 0.30 s    | 0.18 ms      | 1,600x  |
+| `community/wmenu/APKBUILD` (7)    | 0.43 s    | 0.17 ms      | 2,500x  |
+| `community/cargo-flamegraph/` (6) | 1.94 s    | 0.17 ms      | 11,300x |
+| `main/bats-file/APKBUILD` (1)     | 0.28 s    | 0.15 ms      | 1,900x  |
 
 ```
 $ git log --first-parent -n 10 --format=%H -- PATH   # best of 5, with bloom filters
