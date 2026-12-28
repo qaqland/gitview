@@ -277,6 +277,41 @@ fn depth(conn: &Connection, commit_id: i64) -> Result<i64> {
         .ok_or(QueryError::IncompleteIndex("missing first-parent depth"))
 }
 
+/// Jump from `current` (at `current_depth`) up the first-parent chain to
+/// `target_depth` using depth-aligned jumps stored in `ancestors`
+/// (commit at depth `d` stores exponents `0..=d.trailing_zeros()`).
+fn jump_to_depth(
+    conn: &Connection,
+    mut current: i64,
+    mut current_depth: i64,
+    target_depth: i64,
+) -> Result<i64> {
+    if target_depth < 0 || current_depth < target_depth {
+        return Err(QueryError::IncompleteIndex("invalid first-parent depth"));
+    }
+    if current_depth == target_depth {
+        return Ok(current);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT ancestor_id
+           FROM ancestors
+          WHERE commit_id = ?1
+            AND exponent = ?2;",
+    )?;
+    while current_depth > target_depth {
+        let delta = (current_depth - target_depth) as u64;
+        let max_stored = (current_depth as u64).trailing_zeros();
+        let max_step = 63 - delta.leading_zeros();
+        let exponent = max_stored.min(max_step);
+        current = stmt
+            .query_row(params![current, i64::from(exponent)], |row| row.get(0))
+            .optional()?
+            .ok_or(QueryError::IncompleteIndex("missing ancestor jump"))?;
+        current_depth -= 1i64 << exponent;
+    }
+    Ok(current)
+}
+
 fn is_first_parent_ancestor(conn: &Connection, candidate: i64, input: i64) -> Result<bool> {
     if candidate == input {
         return Ok(true);
@@ -286,25 +321,7 @@ fn is_first_parent_ancestor(conn: &Connection, candidate: i64, input: i64) -> Re
     if da > db {
         return Ok(false);
     }
-    let mut current = input;
-    let mut delta = db - da;
-    let mut exponent = 0;
-    let mut stmt = conn.prepare_cached(
-        "SELECT ancestor_id
-           FROM ancestors
-          WHERE commit_id = ?1
-            AND exponent = ?2;",
-    )?;
-    while delta > 0 {
-        if delta & 1 == 1 {
-            current = stmt
-                .query_row(params![current, exponent], |row| row.get(0))
-                .optional()?
-                .ok_or(QueryError::IncompleteIndex("missing ancestor jump"))?;
-        }
-        delta >>= 1;
-        exponent += 1;
-    }
+    let current = jump_to_depth(conn, input, db, da)?;
     Ok(current == candidate)
 }
 
@@ -318,8 +335,8 @@ fn checked_cursor(conn: &Connection, repo_id: i64, input: i64, cursor: &str) -> 
 
 /// The newest commit at or below `input` on its first-parent chain that touched
 /// `path_id`. Candidates come deepest first, so the first one on the chain is the
-/// answer; each carries its own depth, so testing it is jumping `input` up by
-/// `input_depth - depth`, i.e. `popcount(k)` probes into the `ancestors` skip list.
+/// answer; since candidate depths are non-increasing, we walk `input` monotonically
+/// downward through `ancestors`.
 fn find_path_start(
     conn: &Connection,
     repo_id: i64,
@@ -338,32 +355,17 @@ fn find_path_start(
             AND first_depth <= ?3
           ORDER BY first_depth DESC;",
     )?;
-    let mut jump = conn.prepare_cached(
-        "SELECT ancestor_id
-           FROM ancestors
-          WHERE commit_id = ?1
-            AND exponent = ?2;",
-    )?;
+    let mut walk_id = input;
+    let mut walk_depth = input_depth;
     let mut rows = candidates.query(params![path_id, repo_id, input_depth])?;
     while let Some(row) = rows.next()? {
         let candidate: i64 = row.get(0)?;
         let candidate_depth: i64 = row.get(1)?;
         // The first-parent commit at `candidate_depth` is unique, so `candidate`
-        // is on the chain iff jumping `input` up by the depth difference lands on it.
-        let mut current = input;
-        let mut delta = input_depth - candidate_depth;
-        let mut exponent = 0;
-        while delta > 0 {
-            if delta & 1 == 1 {
-                current = jump
-                    .query_row(params![current, exponent], |row| row.get(0))
-                    .optional()?
-                    .ok_or(QueryError::IncompleteIndex("missing ancestor jump"))?;
-            }
-            delta >>= 1;
-            exponent += 1;
-        }
-        if current == candidate {
+        // is on the chain iff jumping down to `candidate_depth` lands on it.
+        walk_id = jump_to_depth(conn, walk_id, walk_depth, candidate_depth)?;
+        walk_depth = candidate_depth;
+        if walk_id == candidate {
             return Ok(Some(candidate));
         }
     }

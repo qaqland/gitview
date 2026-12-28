@@ -64,7 +64,7 @@ r,w=os.pipe(); os.close(r); sys.exit(subprocess.call([sys.argv[1], "linear"], st
 
 @test "incomplete index: required first-parent, jump, depth and path links are diagnosed" {
 	use_fixture linear
-	local db=$BATS_TEST_TMPDIR/db tip cursor id kind message args
+	local db=$BATS_TEST_TMPDIR/db tip cursor id jump_hash jump_id kind message args
 	tip=$(git rev-parse main)
 	cursor=$(git rev-parse main~8)
 	id=$(sql "SELECT commit_id FROM commits WHERE commit_hash = '$tip' AND repository_id = $repo_id;")
@@ -78,7 +78,11 @@ r,w=os.pipe(); os.close(r); sys.exit(subprocess.call([sys.argv[1], "linear"], st
 			message='missing first parent'
 			;;
 		jump)
-			sqlite3 "$db" "DELETE FROM ancestors WHERE commit_id = $id AND exponent = 3;"
+			# main is at depth 99; main~3 is at depth 96 (aligned to 2^5) and is
+			# traversed with exponent 2 when jumping to main~8 (depth 91).
+			jump_hash=$(git rev-parse main~3)
+			jump_id=$(sql "SELECT commit_id FROM commits WHERE commit_hash = '$jump_hash' AND repository_id = $repo_id;")
+			sqlite3 "$db" "DELETE FROM ancestors WHERE commit_id = $jump_id AND exponent = 2;"
 			args=(-a "$cursor" linear)
 			message='missing ancestor jump'
 			;;
