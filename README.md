@@ -6,21 +6,18 @@ Blazing fast, read-only Git web interface powered by SQLite and Rust.
 - `view-query`: the index query library, and a CLI for testing.
 - `view-webui`: serves that database as server-rendered HTML with no JavaScript.
 
-Try it at <https://view.qaq.land>. The live instance is much slower than its
-benchmark numbers: slow disk, AI crawlers, and an unoptimized `view-webui`.
+Try it at <https://view.qaq.land>, serving mirrors including `linux`, `gcc`,
+`aports`, `emacs` and `git` (`view-webui` sits at ~25 MiB steady-state RSS).
 See [`COMPARISON.md`](COMPARISON.md) for how GitView compares with cgit.
-
-> [!NOTE]
-> `view-index` is essentially complete; `view-query` and `view-webui` are still
-> being implemented and optimized, so the site is a preview -- expect rough
-> edges, and expect it to get faster.
 
 ## Features
 
-- **Fast** path history for files and directories
-- Deploys as two binaries and one SQLite file -- nothing else to run
-- Tree, blob, log, commit, diff, branch and tag views
-- Syntax highlighting, Markdown preview, raw files and patch downloads
+- Fast path history for files and directories via pre-indexed SQLite pointers
+- Low resource footprint: Rust and SQLite, two binaries and one database file
+- Server-rendered HTML with no JavaScript -- light and fast in any browser
+- Agent-friendly: `/llms.txt`, `Accept: text/plain` TSV, raw and patch URLs
+- Crawler-resilient: 2-hit disk cache, CPU concurrency caps and render budgets
+- Tree, blob, log and diff views with syntax highlighting and Markdown preview
 
 ## Quick start
 
