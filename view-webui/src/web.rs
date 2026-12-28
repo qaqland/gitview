@@ -140,7 +140,7 @@ pub fn router(state: AppState) -> Router {
             state.clone(),
             config::scope_request,
         ))
-        .layer(middleware::from_fn(crate::debug_timing::scope_request))
+        .layer(middleware::from_fn(crate::timing::scope_request))
         .with_state(state)
 }
 

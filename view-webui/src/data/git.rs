@@ -439,7 +439,7 @@ impl GitPort for GitRepository {
 }
 
 fn open_repository(repo_path: &str) -> Result<Repository, git2::Error> {
-    let _timer = crate::debug_timing::start("git.open");
+    let _timer = crate::timing::start("git.open");
     Repository::open_bare(repo_path)
 }
 

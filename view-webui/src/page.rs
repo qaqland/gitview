@@ -10,8 +10,8 @@ use crate::config;
 use crate::data::{
     CommitInfo, EntryKind, RefKind, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
 };
-use crate::debug_timing;
 use crate::error::AppError;
+use crate::timing;
 pub use crate::url::path_route;
 use crate::url::{display_rev, op_route, valid_path};
 use crate::web::AppState;
@@ -383,7 +383,7 @@ impl Layout {
 
     /// Called from the footer, after the content has rendered.
     fn generated(&self) -> String {
-        debug_timing::request_elapsed()
+        timing::request_elapsed()
             .map(|elapsed| format!("{:.3}", elapsed.as_secs_f64()))
             .unwrap_or_default()
     }
@@ -422,7 +422,7 @@ fn status_reason(status: StatusCode) -> &'static str {
 }
 
 fn render(page: &impl Template) -> Result<String, AppError> {
-    let _timer = debug_timing::start("render");
+    let _timer = timing::start("render");
     page.render().map_err(AppError::internal)
 }
 

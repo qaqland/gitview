@@ -52,10 +52,10 @@ impl SqliteRepository {
         F: FnOnce(&rusqlite::Connection) -> Result<T, DomainError> + Send + 'static,
     {
         let conn = {
-            let _timer = crate::debug_timing::start("sqlite.pool_wait");
+            let _timer = crate::timing::start("sqlite.pool_wait");
             self.pool.get().await?
         };
-        let _timer = crate::debug_timing::start(operation);
+        let _timer = crate::timing::start(operation);
         conn.interact(move |conn| {
             let tx = conn.transaction()?;
             let result = f(&tx)?;

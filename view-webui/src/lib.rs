@@ -1,7 +1,6 @@
 pub mod cache;
 pub mod config;
 pub mod data;
-mod debug_timing;
 pub mod error;
 pub mod format;
 pub mod highlight;
@@ -9,6 +8,7 @@ pub mod linkify;
 pub mod markdown;
 pub mod page;
 pub mod runtime;
+mod timing;
 pub mod tracker;
 pub mod url;
 pub mod web;

@@ -25,7 +25,7 @@ const MAX_MARKDOWN_BLOCK_BYTES: usize = 64 * 1024;
 pub fn syntax_set() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
     SET.get_or_init(|| {
-        let _timer = crate::debug_timing::start("highlight.syntax_init");
+        let _timer = crate::timing::start("highlight.syntax_init");
         two_face::syntax::extra_newlines()
     })
 }
@@ -33,7 +33,7 @@ pub fn syntax_set() -> &'static SyntaxSet {
 fn theme() -> &'static Theme {
     static THEME: OnceLock<Theme> = OnceLock::new();
     THEME.get_or_init(|| {
-        let _timer = crate::debug_timing::start("highlight.theme_init");
+        let _timer = crate::timing::start("highlight.theme_init");
         ThemeSet::load_defaults().themes[THEME_NAME].clone()
     })
 }
@@ -42,7 +42,7 @@ fn theme() -> &'static Theme {
 pub fn theme_css() -> &'static str {
     static CSS: OnceLock<String> = OnceLock::new();
     CSS.get_or_init(|| {
-        let _timer = crate::debug_timing::start("highlight.css_init");
+        let _timer = crate::timing::start("highlight.css_init");
         css_for_theme_with_class_style(theme(), CLASS_STYLE).expect("default theme is valid")
     })
 }
