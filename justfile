@@ -1,3 +1,5 @@
+_os := if os() == "linux" { "" } else { error("GitView only supports Linux") }
+
 # `out` must be absolute: fixtures.db records repository paths.
 out := justfile_directory() / "view-utils/build"
 db := out / "fixtures.db"
