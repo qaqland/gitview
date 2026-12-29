@@ -1260,7 +1260,7 @@ run_add(const char *arg)
 	// 5. check for existing name or path
 	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
 	sqlite3_reset(stmt);
-	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
 	int rc = db_step(stmt);
 	if (rc == SQLITE_ROW) {
 		const char *existing_path =
@@ -1277,7 +1277,7 @@ run_add(const char *arg)
 
 	stmt = stmts[STMT_GET_REPOSITORY_BY_PATH];
 	sqlite3_reset(stmt);
-	sqlite3_bind_text(stmt, 1, gitdir, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 1, gitdir, -1, SQLITE_TRANSIENT);
 	rc = db_step(stmt);
 	if (rc == SQLITE_ROW) {
 		const char *existing_name =
@@ -1290,9 +1290,9 @@ run_add(const char *arg)
 	// 6. insert repository metadata into database
 	stmt = stmts[STMT_INSERT_REPOSITORY];
 	sqlite3_reset(stmt);
-	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
-	sqlite3_bind_text(stmt, 2, gitdir, -1, SQLITE_STATIC);
-	sqlite3_bind_text(stmt, 3, head, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 2, gitdir, -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 3, head, -1, SQLITE_TRANSIENT);
 
 	rc = sqlite3_step(stmt);
 	if (rc != SQLITE_DONE)
@@ -1319,7 +1319,7 @@ run_remove(const char *name)
 	db_exec("BEGIN IMMEDIATE");
 	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
 	sqlite3_reset(stmt);
-	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
 	if (db_step(stmt) != SQLITE_ROW)
 		err("repository not found: %s", name);
 	int64_t id = sqlite3_column_int64(stmt, 0);
@@ -1347,7 +1347,7 @@ get_commit_id(const char *hash)
 	sqlite3_stmt *stmt = stmts[STMT_GET_COMMIT_ID];
 	sqlite3_reset(stmt);
 	sqlite3_bind_int64(stmt, 1, repository_id);
-	sqlite3_bind_text(stmt, 2, hash, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 2, hash, -1, SQLITE_TRANSIENT);
 
 	int64_t commit_id = 0;
 	int rc = db_step(stmt);
@@ -1369,8 +1369,8 @@ insert_commit(const char *hash, const char *parent_hash)
 	db_batch_begin();
 	sqlite3_stmt *stmt = stmts[STMT_INSERT_COMMIT];
 	sqlite3_reset(stmt);
-	sqlite3_bind_text(stmt, 1, hash, -1, SQLITE_STATIC);
-	sqlite3_bind_text(stmt, 2, parent_hash, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 1, hash, -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 2, parent_hash, -1, SQLITE_TRANSIENT);
 	sqlite3_bind_int64(stmt, 3, repository_id);
 
 	int rc = sqlite3_step(stmt);
@@ -1400,7 +1400,7 @@ get_or_insert_path_id(const char *path)
 	// Cache miss: try the database first.
 	sqlite3_stmt *get_path = stmts[STMT_GET_PATH_ID];
 	sqlite3_reset(get_path);
-	sqlite3_bind_blob(get_path, 1, digest, PATH_HASH_LEN, SQLITE_STATIC);
+	sqlite3_bind_blob(get_path, 1, digest, PATH_HASH_LEN, SQLITE_TRANSIENT);
 	int rc = db_step(get_path);
 	if (rc == SQLITE_ROW)
 		path_id = sqlite3_column_int64(get_path, 0);
@@ -1412,7 +1412,8 @@ get_or_insert_path_id(const char *path)
 	db_batch_begin();
 	sqlite3_stmt *insert_path = stmts[STMT_INSERT_PATH];
 	sqlite3_reset(insert_path);
-	sqlite3_bind_blob(insert_path, 1, digest, PATH_HASH_LEN, SQLITE_STATIC);
+	sqlite3_bind_blob(insert_path, 1, digest, PATH_HASH_LEN,
+			  SQLITE_TRANSIENT);
 	rc = sqlite3_step(insert_path);
 	if (rc != SQLITE_DONE)
 		err("failed to insert path %s: %s", path, sqlite3_errmsg(conn));
@@ -1634,8 +1635,8 @@ upsert_ref(const struct ref_entry *ref)
 
 	sqlite3_stmt *stmt = stmts[STMT_UPSERT_REF];
 	sqlite3_reset(stmt);
-	sqlite3_bind_text(stmt, 1, ref->name, -1, SQLITE_STATIC);
-	sqlite3_bind_text(stmt, 2, show_name, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 1, ref->name, -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 2, show_name, -1, SQLITE_TRANSIENT);
 	sqlite3_bind_int64(stmt, 3, commit_id);
 	sqlite3_bind_int64(stmt, 4, ref->date);
 	sqlite3_bind_int64(stmt, 5, ref->type);
@@ -2253,7 +2254,7 @@ run_sync(const char *database, const char *name)
 
 	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
 	sqlite3_reset(stmt);
-	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
 
 	int rc = db_step(stmt);
 	if (rc != SQLITE_ROW)
@@ -2365,7 +2366,7 @@ run_status(const char *name)
 
 	sqlite3_stmt *stmt = stmts[STMT_GET_REPOSITORY_BY_NAME];
 	sqlite3_reset(stmt);
-	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
 
 	int rc = db_step(stmt);
 	if (rc != SQLITE_ROW)
