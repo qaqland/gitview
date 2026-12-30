@@ -22,6 +22,7 @@
 #include "hex.h"
 #include "object.h"
 #include "path.h"
+#include "quote.h"
 #include "refs.h"
 #include "repository.h"
 #include "setup.h"
@@ -1194,10 +1195,19 @@ determine_repository_head(void)
 	struct ref_store *refs = get_main_ref_store(the_repository);
 
 	if (!refs_read_symbolic_ref(refs, "HEAD", &head_ref) &&
-	    skip_prefix(head_ref.buf, "refs/heads/", &branch))
-		head = xstrdup(branch);
-	else
+	    skip_prefix(head_ref.buf, "refs/heads/", &branch)) {
+		if (is_utf8(branch)) {
+			head = xstrdup(branch);
+		} else {
+			struct strbuf quoted = STRBUF_INIT;
+			quote_c_style(branch, &quoted, NULL, 0);
+			warning("no repository head: non-UTF-8 branch %s",
+				quoted.buf);
+			strbuf_release(&quoted);
+		}
+	} else {
 		warning("no repository head: HEAD is not on a branch");
+	}
 
 	strbuf_release(&head_ref);
 	return head;
@@ -1571,6 +1581,14 @@ collect_ref(const struct reference *ref, void *cb_data)
 {
 	struct ref_collection *collection = cb_data;
 	struct ref_snapshot *snapshot = collection->snapshot;
+
+	if (!is_utf8(ref->name)) {
+		struct strbuf quoted = STRBUF_INIT;
+		quote_c_style(ref->name, &quoted, NULL, 0);
+		warning("skipping non-UTF-8 ref: %s", quoted.buf);
+		strbuf_release(&quoted);
+		return 0;
+	}
 
 	// Skip anything that does not resolve to a commit.
 	struct commit *commit =
