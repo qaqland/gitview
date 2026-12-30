@@ -12,6 +12,26 @@ pub struct RepositoryRecord {
     pub published_commit_id: Option<i64>,
 }
 
+/// A revision as `view-query` understands it: no short-name guessing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rev<'a> {
+    /// Full ref name, e.g. `refs/heads/main` or `refs/tags/v1`.
+    Ref(&'a str),
+    /// Commit hash prefix of at least 8 hex digits.
+    Commit(&'a str),
+}
+
+impl<'a> Rev<'a> {
+    /// Parse a textual revision: `refs/...` is a ref, anything else a hash prefix.
+    pub fn parse(rev: &'a str) -> Self {
+        if rev.starts_with("refs/") {
+            Self::Ref(rev)
+        } else {
+            Self::Commit(rev)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i64)]
 pub enum RefKind {
@@ -57,22 +77,21 @@ pub fn get_repository(conn: &Connection, name: &str) -> Result<Option<Repository
     Ok(repository)
 }
 
-/// The repository's default ref: `preferred` (a caller override such as
-/// `default-ref`), then the recorded HEAD, then `main`/`master`, then the newest
-/// branch, then the newest tag. Short names mean branches. A `preferred` that
-/// does not exist is skipped silently; compare `full_name` to detect that.
+/// The repository's default ref: `preferred` (a caller-supplied full ref name
+/// such as `refs/heads/...` or `refs/tags/...`), then the recorded HEAD branch,
+/// then `main`/`master`, then the newest branch, then the newest tag. A
+/// `preferred` that does not exist is skipped silently; compare `full_name` to
+/// detect that.
 pub fn head_ref(
     conn: &Connection,
     repo: &RepositoryRecord,
     preferred: Option<&str>,
 ) -> Result<Option<RefRecord>> {
-    let full = |name: &str| {
-        if name.starts_with("refs/") {
-            name.to_owned()
-        } else {
-            format!("refs/heads/{name}")
-        }
-    };
+    // `repository_head` always stores a short branch name (without `refs/heads/`).
+    let head = repo
+        .head
+        .as_deref()
+        .map(|name| format!("refs/heads/{name}"));
     // Pick and read the ref in one snapshot. Rank only the four exact-name
     // candidates; COALESCE consults the newest-ref fallback only on a miss.
     let mut stmt = conn.prepare_cached(
@@ -109,10 +128,7 @@ pub fn head_ref(
                 );",
     )?;
     let chosen = stmt
-        .query_row(
-            params![repo.id, preferred.map(full), repo.head.as_deref().map(full)],
-            read_ref,
-        )
+        .query_row(params![repo.id, preferred, head], read_ref)
         .optional()?;
     Ok(chosen)
 }
@@ -234,19 +250,17 @@ pub fn get_ref(conn: &Connection, repo_id: i64, full_name: &str) -> Result<Optio
     Ok(record)
 }
 
-/// Commit hash of a full ref name (`refs/...`) or of a hash prefix of at
-/// least 8 digits. Short names are not guessed; callers spell them out.
-pub fn resolve_rev(conn: &Connection, repo_id: i64, rev: &str) -> Result<String> {
-    if rev.starts_with("refs/") {
-        get_ref(conn, repo_id, rev)?
+/// Resolve a full ref name or a commit hash prefix of at least 8 digits.
+pub fn resolve_rev(conn: &Connection, repo_id: i64, rev: Rev<'_>) -> Result<String> {
+    match rev {
+        Rev::Ref(full_name) => get_ref(conn, repo_id, full_name)?
             .map(|r| r.commit_hash)
-            .ok_or(QueryError::RevNotFound)
-    } else {
-        match commit_by_prefix(conn, repo_id, rev) {
+            .ok_or(QueryError::RevNotFound),
+        Rev::Commit(prefix) => match commit_by_prefix(conn, repo_id, prefix) {
             Ok((_, hash)) => Ok(hash),
             Err(QueryError::InvalidHash) => Err(QueryError::RevNotFound),
             Err(err) => Err(err),
-        }
+        },
     }
 }
 

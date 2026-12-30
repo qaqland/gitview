@@ -108,8 +108,10 @@ impl RepositoryPort for SqliteRepository {
     async fn resolve_rev(&self, repo_id: i64, rev: &str) -> Result<ResolvedRev, DomainError> {
         let rev = rev.to_string();
         self.interact("sqlite.resolve_rev", move |conn| {
+            let query = query_rev(&rev);
             let commit_hash =
-                view_query::resolve_rev(conn, repo_id, &query_rev(&rev)).map_err(query_error)?;
+                view_query::resolve_rev(conn, repo_id, view_query::Rev::parse(&query))
+                    .map_err(query_error)?;
             Ok(ResolvedRev {
                 input: rev,
                 commit_hash,

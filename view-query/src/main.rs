@@ -6,7 +6,7 @@ use std::{
 
 use getopts::Options;
 use view_query::{
-    Connection, HistoryPage, LogPath, QueryError, get_repository, head_ref, open_read_only,
+    Connection, HistoryPage, LogPath, QueryError, Rev, get_repository, head_ref, open_read_only,
     path_log, resolve_rev, root_log,
 };
 
@@ -106,7 +106,7 @@ fn query(conn: &mut Connection, args: &Args) -> Result<(String, HistoryPage), Qu
     let tx = conn.transaction()?;
     let repo = get_repository(&tx, &args.repo)?.ok_or(QueryError::RepoNotFound)?;
     let (rev, hash) = match args.rev.as_deref() {
-        Some(rev) => (rev.to_owned(), resolve_rev(&tx, repo.id, rev)?),
+        Some(rev) => (rev.to_owned(), resolve_rev(&tx, repo.id, Rev::parse(rev))?),
         None => {
             let head = head_ref(&tx, &repo, None)?.ok_or(QueryError::RevNotFound)?;
             (head.full_name, head.commit_hash)
