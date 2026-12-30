@@ -280,8 +280,9 @@ fn depth(conn: &Connection, commit_id: i64) -> Result<i64> {
 /// Jump from `current` (at `current_depth`) up the first-parent chain to
 /// `target_depth` using depth-aligned jumps stored in `ancestors`
 /// (commit at depth `d` stores exponents `0..=d.trailing_zeros()`).
-fn jump_to_depth(
-    conn: &Connection,
+fn jump_to_depth<'conn>(
+    conn: &'conn Connection,
+    stmt: &mut Option<rusqlite::CachedStatement<'conn>>,
     mut current: i64,
     mut current_depth: i64,
     target_depth: i64,
@@ -292,12 +293,15 @@ fn jump_to_depth(
     if current_depth == target_depth {
         return Ok(current);
     }
-    let mut stmt = conn.prepare_cached(
-        "SELECT ancestor_id
-           FROM ancestors
-          WHERE commit_id = ?1
-            AND exponent = ?2;",
-    )?;
+    let stmt = match stmt {
+        Some(stmt) => stmt,
+        None => stmt.insert(conn.prepare_cached(
+            "SELECT ancestor_id
+               FROM ancestors
+              WHERE commit_id = ?1
+                AND exponent = ?2;",
+        )?),
+    };
     while current_depth > target_depth {
         let delta = (current_depth - target_depth) as u64;
         let max_stored = (current_depth as u64).trailing_zeros();
@@ -321,7 +325,7 @@ fn is_first_parent_ancestor(conn: &Connection, candidate: i64, input: i64) -> Re
     if da > db {
         return Ok(false);
     }
-    let current = jump_to_depth(conn, input, db, da)?;
+    let current = jump_to_depth(conn, &mut None, input, db, da)?;
     Ok(current == candidate)
 }
 
@@ -355,6 +359,7 @@ fn find_path_start(
             AND first_depth <= ?3
           ORDER BY first_depth DESC;",
     )?;
+    let mut jump = None;
     let mut walk_id = input;
     let mut walk_depth = input_depth;
     let mut rows = candidates.query(params![path_id, repo_id, input_depth])?;
@@ -363,7 +368,7 @@ fn find_path_start(
         let candidate_depth: i64 = row.get(1)?;
         // The first-parent commit at `candidate_depth` is unique, so `candidate`
         // is on the chain iff jumping down to `candidate_depth` lands on it.
-        walk_id = jump_to_depth(conn, walk_id, walk_depth, candidate_depth)?;
+        walk_id = jump_to_depth(conn, &mut jump, walk_id, walk_depth, candidate_depth)?;
         walk_depth = candidate_depth;
         if walk_id == candidate {
             return Ok(Some(candidate));
