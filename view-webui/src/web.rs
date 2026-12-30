@@ -17,9 +17,6 @@ use crate::error::AppError;
 use crate::page;
 use crate::timing::HttpMetrics;
 
-/// Top-level static routes registered ahead of `/{repo}`.
-const STATIC_TOP_LEVEL_ROUTES: &[&str] = &["llms.txt"];
-
 #[derive(Clone)]
 pub struct AppState {
     pub repo_port: SqliteRepository,
@@ -90,43 +87,7 @@ impl AppState {
     /// Startup and reload only: a repository may still be registered, and a
     /// configured ref may still be synced. Never called per request.
     pub async fn warn_config_problems(&self) {
-        for &name in STATIC_TOP_LEVEL_ROUTES {
-            if let Ok(Some(_)) = self.repo_port.get_repository(name).await {
-                tracing::warn!(
-                    repo = name,
-                    "repository entry '/{name}' is shadowed by a static route"
-                );
-            }
-        }
-        let config = self.config.load_full();
-        for name in config.site.repo_names() {
-            let repo = match self.repo_port.get_repository(name).await {
-                Ok(Some(repo)) => repo,
-                Ok(None) => {
-                    tracing::warn!(repo = name, "configured repository is not registered");
-                    continue;
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "cannot check configured repositories");
-                    return;
-                }
-            };
-            let Some(preferred) = config.site.default_ref(name) else {
-                continue;
-            };
-            match self.repo_port.has_ref(repo.id, preferred).await {
-                Ok(true) => {}
-                Ok(false) => tracing::warn!(
-                    repo = name,
-                    default_ref = preferred,
-                    "configured default_ref does not exist"
-                ),
-                Err(error) => {
-                    tracing::warn!(%error, "cannot check configured default refs");
-                    return;
-                }
-            }
-        }
+        crate::check::warn_problems(self).await;
     }
 }
 
