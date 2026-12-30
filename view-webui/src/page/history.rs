@@ -24,7 +24,6 @@ use super::{
 pub struct HistoryPageView {
     pub repo: RepositoryRecord,
     pub rev: ResolvedRev,
-    pub rev_name: String,
     pub path: Option<String>,
     pub log: LogPage,
     /// Object kind at `rev`, or `None` when the path does not exist at `rev` (or `detect_kind` is false).
@@ -65,7 +64,7 @@ pub async fn handler(
         .map_err(|_| AppError::bad_request("Invalid history parameters.", Some(repo.clone())))?;
     let (rev, path) = split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
     let path = (!path.is_empty()).then_some(path);
-    let repo_ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
+    let repo_ctx = repo_context_at_rev_for_repo(&state, repo, rev.clone())
         .await
         .map_err(|e| e.with_path(&rev, path.as_deref().unwrap_or("")))?;
 
@@ -163,7 +162,6 @@ pub async fn load<R: RepositoryPort, G: GitPort>(
     Ok(HistoryPageView {
         repo: repo.clone(),
         rev: rev.clone(),
-        rev_name: rev.input.clone(),
         path,
         current_kind,
         log: LogPage {
@@ -175,7 +173,7 @@ pub async fn load<R: RepositoryPort, G: GitPort>(
 
 fn render_page(page: &HistoryPageView, paginated: bool) -> Result<String, AppError> {
     let repo = &page.repo.name;
-    let rev = &page.rev_name;
+    let rev = &page.rev.rev;
     let path = page.path.as_deref().unwrap_or("");
     let layout = Layout::new(PageFrame::Path {
         repo: &page.repo,

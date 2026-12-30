@@ -7,13 +7,11 @@ use axum::{
 };
 
 use crate::config;
-use crate::data::{
-    CommitInfo, EntryKind, RefKind, RepositoryPort, RepositoryRecord, ResolvedRev, short_hash,
-};
+use crate::data::{CommitInfo, EntryKind, RefKind, RepositoryPort, RepositoryRecord, ResolvedRev};
 use crate::error::AppError;
 use crate::timing;
 pub use crate::url::path_route;
-use crate::url::{display_rev, op_route, valid_path};
+use crate::url::{UrlRev, op_route, valid_path};
 use crate::web::AppState;
 
 pub mod blob;
@@ -112,14 +110,14 @@ enum PageFrame<'a> {
     Refs {
         repo: &'a str,
         kind: RefKind,
-        default_rev: Option<&'a str>,
+        default_rev: Option<&'a UrlRev>,
     },
     Indexing {
         repo: Option<&'a str>,
     },
     Error {
         repo: Option<&'a str>,
-        resolved_rev: Option<&'a str>,
+        resolved_rev: Option<&'a UrlRev>,
         status: StatusCode,
     },
 }
@@ -410,7 +408,7 @@ fn ref_route(repo: &str, kind: RefKind) -> String {
     )
 }
 
-fn repo_tree_href(repo: &str, rev: Option<&str>) -> String {
+fn repo_tree_href(repo: &str, rev: Option<&UrlRev>) -> String {
     match rev {
         Some(rev) => path_route(repo, "tree", rev, ""),
         None => op_route(repo, "tree"),
@@ -473,7 +471,7 @@ pub fn render_error(error: &AppError) -> String {
                             .as_deref()
                             .filter(|p| !p.is_empty())
                             .unwrap_or("Repository root"),
-                        display_rev(rev)
+                        rev.display_name()
                     )
                 })
                 .unwrap_or_default(),
@@ -497,7 +495,7 @@ pub fn render_error(error: &AppError) -> String {
 }
 
 pub fn is_full_commit_hash(rev: &ResolvedRev) -> bool {
-    rev.input.eq_ignore_ascii_case(&rev.commit_hash)
+    matches!(&rev.rev, UrlRev::Commit(hash) if hash.eq_ignore_ascii_case(&rev.commit_hash))
 }
 
 /// HTML is tagged with the request's configuration snapshot, the one the page renders from;
@@ -621,7 +619,7 @@ pub fn plain_text_response(body: String, vary_accept: bool) -> Response {
 }
 
 /// The default revision in URL form, honoring `default-ref`.
-pub async fn default_rev(state: &AppState, repo: &RepositoryRecord) -> Result<String, AppError> {
+pub async fn default_rev(state: &AppState, repo: &RepositoryRecord) -> Result<UrlRev, AppError> {
     let config = config::current();
     state
         .repo_port
@@ -633,11 +631,11 @@ pub async fn default_rev(state: &AppState, repo: &RepositoryRecord) -> Result<St
 pub async fn repo_context_at_rev_for_repo(
     state: &AppState,
     repo: RepositoryRecord,
-    rev_name: &str,
+    rev: UrlRev,
 ) -> Result<RepoContext, AppError> {
     let rev = state
         .repo_port
-        .resolve_rev(repo.id, rev_name)
+        .resolve_rev(repo.id, rev)
         .await
         .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
     Ok(RepoContext { repo, rev })
@@ -656,7 +654,7 @@ pub async fn require_repo(state: &AppState, repo_name: &str) -> Result<Repositor
     Ok(repo)
 }
 
-pub fn split_tail(tail: &str, require_path: bool) -> Result<(String, String), AppError> {
+pub fn split_tail(tail: &str, require_path: bool) -> Result<(UrlRev, String), AppError> {
     let parts: Vec<&str> = tail.split('/').filter(|part| !part.is_empty()).collect();
     if parts.is_empty() {
         return Err(AppError::not_found("revision not found", None));
@@ -666,9 +664,9 @@ pub fn split_tail(tail: &str, require_path: bool) -> Result<(String, String), Ap
         if parts.len() < 2 {
             return Err(AppError::not_found("tag revision not found", None));
         }
-        (format!("tag/{}", parts[1]), 2)
+        (UrlRev::parse_tag(parts[1]), 2)
     } else {
-        (parts[0].to_string(), 1)
+        (UrlRev::parse_segment(parts[0]), 1)
     };
     let path = parts[path_start..].join("/");
     if !valid_path(&path) {
@@ -694,17 +692,6 @@ pub fn parent_path(path: &str) -> String {
         .unwrap_or_default()
 }
 
-fn format_rev_label(rev: &ResolvedRev) -> String {
-    let is_commit = rev.input.len() >= 8 && rev.input.bytes().all(|b| b.is_ascii_hexdigit());
-    if is_commit {
-        short_hash(&rev.commit_hash)
-    } else if let Some(tag) = rev.input.strip_prefix("tag/") {
-        format!("tag {}", tag.replace(':', "/"))
-    } else {
-        display_rev(&rev.input)
-    }
-}
-
 fn commit_header(config: &config::AppConfig, repo: &str, commit: &CommitInfo) -> PageHeader {
     let tree_href = path_route(repo, "tree", &commit.hash, "");
     let mut actions = vec![
@@ -712,11 +699,11 @@ fn commit_header(config: &config::AppConfig, repo: &str, commit: &CommitInfo) ->
         ActionItem::link(Action::Tree, tree_href.clone()),
         ActionItem::link(
             Action::RawDiff,
-            path_route(repo, "commit", &format!("{}.diff", commit.hash), ""),
+            path_route(repo, "commit", format!("{}.diff", commit.hash), ""),
         ),
         ActionItem::link(
             Action::RawPatch,
-            path_route(repo, "commit", &format!("{}.patch", commit.hash), ""),
+            path_route(repo, "commit", format!("{}.patch", commit.hash), ""),
         ),
     ];
     if let Some(parent) = commit.parent_hashes.first() {
@@ -739,7 +726,7 @@ fn refs_header(
     config: &config::AppConfig,
     repo: &str,
     kind: RefKind,
-    default_rev: Option<&str>,
+    default_rev: Option<&UrlRev>,
 ) -> PageHeader {
     let current = Some(match kind {
         RefKind::Tag => Action::Tags,
@@ -770,7 +757,7 @@ fn path_header(
     view: PathView<'_>,
 ) -> PageHeader {
     let repo = &repository.name;
-    let rev_input = &rev.input;
+    let rev_input = &rev.rev;
     let rev_root_href = path_route(repo, "tree", rev_input, "");
 
     let context = if path.is_empty() {
@@ -856,7 +843,7 @@ fn path_header(
         config,
         repo,
         Some(rev_root_href),
-        Some(format_rev_label(rev)),
+        Some(rev.rev.label(&rev.commit_hash)),
         context,
         actions,
     )

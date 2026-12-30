@@ -24,7 +24,8 @@ pub fn op_route(repo: &str, op: &str) -> String {
     format!("{}/-/{op}", repo_route(repo))
 }
 
-pub fn path_route(repo: &str, op: &str, rev: &str, path: &str) -> String {
+pub fn path_route(repo: &str, op: &str, rev: impl std::fmt::Display, path: &str) -> String {
+    let rev = rev.to_string();
     let rev = rev.split('/').map(segment).collect::<Vec<_>>().join("/");
     let base = format!("{}/{rev}", op_route(repo, op));
     if path.is_empty() {
@@ -46,33 +47,90 @@ pub fn query(route: &str, pairs: &[(&str, &str)]) -> String {
     )
 }
 
-/// URL rev to view-query's form: hashes stay, branch names use `:` for `/`,
-/// tags carry a `tag/` prefix.
-pub fn query_rev(rev: &str) -> String {
-    if rev.len() >= 8 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return rev.to_owned();
+/// A revision as represented in WebUI URLs.
+///
+/// Variants store the real Git name (with `/` rather than URL `:` encoding);
+/// encoding and decoding happen only at the URL boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UrlRev {
+    Branch(String),
+    Tag(String),
+    Commit(String),
+}
+
+fn is_hash_like(value: &str) -> bool {
+    value.len() >= 8 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl UrlRev {
+    /// Parse a single URL segment (branch name or commit hash prefix).
+    pub fn parse_segment(segment: &str) -> Self {
+        if is_hash_like(segment) {
+            Self::Commit(segment.to_owned())
+        } else {
+            Self::Branch(segment.replace(':', "/"))
+        }
     }
-    let name = rev.replace(':', "/");
-    match name.strip_prefix("tag/") {
-        Some(tag) => format!("refs/tags/{tag}"),
-        None => format!("refs/heads/{name}"),
+
+    /// Parse the tag segment that follows `tag/`.
+    pub fn parse_tag(segment: &str) -> Self {
+        Self::Tag(segment.replace(':', "/"))
+    }
+
+    /// Parse either `tag/<segment>` or a single branch/commit segment.
+    pub fn parse(rev: &str) -> Self {
+        if let Some(tag) = rev.strip_prefix("tag/") {
+            Self::parse_tag(tag)
+        } else {
+            Self::parse_segment(rev)
+        }
+    }
+
+    /// Convert a full Git ref name (`refs/heads/...` or `refs/tags/...`).
+    pub fn from_full_ref(full_name: &str) -> Option<Self> {
+        if let Some(tag) = full_name.strip_prefix("refs/tags/") {
+            Some(Self::Tag(tag.to_owned()))
+        } else {
+            full_name
+                .strip_prefix("refs/heads/")
+                .map(|branch| Self::Branch(branch.to_owned()))
+        }
+    }
+
+    /// Full Git ref name (`refs/heads/...` or `refs/tags/...`), or `None` for commits.
+    pub fn full_ref(&self) -> Option<String> {
+        match self {
+            Self::Branch(name) => Some(format!("refs/heads/{name}")),
+            Self::Tag(name) => Some(format!("refs/tags/{name}")),
+            Self::Commit(_) => None,
+        }
+    }
+
+    /// Unencoded branch/tag name or commit hash for lists and error pages.
+    pub fn display_name(&self) -> &str {
+        match self {
+            Self::Branch(name) | Self::Tag(name) | Self::Commit(name) => name,
+        }
+    }
+
+    /// Header badge label (`short_hash`, `tag <name>`, or branch name).
+    pub fn label(&self, commit_hash: &str) -> String {
+        match self {
+            Self::Commit(_) => crate::data::short_hash(commit_hash),
+            Self::Tag(name) => format!("tag {name}"),
+            Self::Branch(name) => name.clone(),
+        }
     }
 }
 
-/// Inverse of [`query_rev`] for a full ref name.
-pub fn url_rev(full_name: &str) -> String {
-    if let Some(tag) = full_name.strip_prefix("refs/tags/") {
-        format!("tag/{}", tag.replace('/', ":"))
-    } else {
-        full_name
-            .strip_prefix("refs/heads/")
-            .unwrap_or(full_name)
-            .replace('/', ":")
+impl std::fmt::Display for UrlRev {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Branch(name) => write!(f, "{}", name.replace('/', ":")),
+            Self::Tag(name) => write!(f, "tag/{}", name.replace('/', ":")),
+            Self::Commit(hash) => f.write_str(hash),
+        }
     }
-}
-
-pub fn display_rev(rev: &str) -> String {
-    rev.strip_prefix("tag/").unwrap_or(rev).replace(':', "/")
 }
 
 pub fn valid_path(path: &str) -> bool {
@@ -111,7 +169,10 @@ mod tests {
             query("/repo/-/tags", &[("path", "a#?&%.txt"), ("rev", "tag/v1")]),
             "/repo/-/tags?path=a%23%3F%26%25.txt&rev=tag%2Fv1"
         );
-        assert_eq!(display_rev("feature:login"), "feature/login");
+        assert_eq!(
+            UrlRev::parse("feature:login").display_name(),
+            "feature/login"
+        );
         assert!(!valid_path("../file"));
         assert!(!valid_path("a//b"));
         assert!(valid_path("a/#?%.txt"));
@@ -122,11 +183,13 @@ mod tests {
         for (url, full) in [
             ("main", "refs/heads/main"),
             ("fix:issue-1", "refs/heads/fix/issue-1"),
+            ("tag:example", "refs/heads/tag/example"),
             ("tag/v1:rc", "refs/tags/v1/rc"),
         ] {
-            assert_eq!(query_rev(url), full);
-            assert_eq!(url_rev(full), url);
+            let parsed = UrlRev::parse(url);
+            assert_eq!(parsed.full_ref().as_deref(), Some(full));
+            assert_eq!(UrlRev::from_full_ref(full).unwrap().to_string(), url);
         }
-        assert_eq!(query_rev("DEADBEEF"), "DEADBEEF");
+        assert_eq!(UrlRev::parse("DEADBEEF"), UrlRev::Commit("DEADBEEF".into()));
     }
 }

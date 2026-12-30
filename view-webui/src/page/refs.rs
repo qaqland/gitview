@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::data::{RefCursor, RefKind, RefPage, RepositoryPort, short_hash};
 use crate::error::AppError;
 use crate::format::utc_time_without_zone;
-use crate::url::{display_rev, path_route, query as url_query, url_rev};
+use crate::url::{UrlRev, path_route, query as url_query};
 use crate::web::AppState;
 
 const PAGE_LIMIT: usize = 50;
@@ -106,7 +106,7 @@ async fn respond(
     }
 
     let default = super::default_rev(&state, &repo).await.ok();
-    let html = render_page(&repo_name, &page, kind, paginated, default.as_deref())?;
+    let html = render_page(&repo_name, &page, kind, paginated, default.as_ref())?;
     let mut response = Html(html).into_response();
     response
         .headers_mut()
@@ -119,7 +119,7 @@ fn render_page(
     page: &RefPage,
     kind: RefKind,
     paginated: bool,
-    default: Option<&str>,
+    default: Option<&UrlRev>,
 ) -> Result<String, AppError> {
     let layout = Layout::new(PageFrame::Refs {
         repo,
@@ -129,16 +129,16 @@ fn render_page(
     let rows = page
         .refs
         .iter()
-        .map(|reference| {
-            let rev = url_rev(&reference.full_name);
-            RefRow {
-                name: display_rev(&rev),
+        .filter_map(|reference| {
+            let rev = UrlRev::from_full_ref(&reference.full_name)?;
+            Some(RefRow {
+                name: rev.display_name().to_owned(),
                 href: path_route(repo, "tree", &rev, ""),
                 commit_href: path_route(repo, "commit", &reference.commit_hash, ""),
                 short: short_hash(&reference.commit_hash),
                 time: utc_time_without_zone(reference.time),
-                default: default == Some(rev.as_str()),
-            }
+                default: default == Some(&rev),
+            })
         })
         .collect();
     let list_href = ref_route(repo, kind);

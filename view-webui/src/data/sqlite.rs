@@ -8,7 +8,7 @@ use crate::data::{
     HistoryPage, RefCursor, RefKind, RefPage, RepositoryPort, RepositoryRecord, ResolvedRev,
 };
 use crate::error::DomainError;
-use crate::url::{query_rev, url_rev};
+use crate::url::UrlRev;
 
 #[derive(Clone)]
 pub struct SqliteRepository {
@@ -93,29 +93,30 @@ impl RepositoryPort for SqliteRepository {
         &self,
         repo: &RepositoryRecord,
         preferred: Option<&str>,
-    ) -> Result<String, DomainError> {
+    ) -> Result<UrlRev, DomainError> {
         let repo = repo.clone();
         let preferred = preferred.map(str::to_owned);
         self.interact("sqlite.default_rev", move |conn| {
             let head = view_query::head_ref(conn, &repo, preferred.as_deref())
                 .map_err(query_error)?
                 .ok_or(DomainError::RevNotFound)?;
-            Ok(url_rev(&head.full_name))
+            UrlRev::from_full_ref(&head.full_name).ok_or(DomainError::RevNotFound)
         })
         .await
     }
 
-    async fn resolve_rev(&self, repo_id: i64, rev: &str) -> Result<ResolvedRev, DomainError> {
-        let rev = rev.to_string();
+    async fn resolve_rev(&self, repo_id: i64, rev: UrlRev) -> Result<ResolvedRev, DomainError> {
         self.interact("sqlite.resolve_rev", move |conn| {
-            let query = query_rev(&rev);
-            let commit_hash =
-                view_query::resolve_rev(conn, repo_id, view_query::Rev::parse(&query))
-                    .map_err(query_error)?;
-            Ok(ResolvedRev {
-                input: rev,
-                commit_hash,
-            })
+            let full;
+            let query = match &rev {
+                UrlRev::Commit(hash) => view_query::Rev::Commit(hash),
+                _ => {
+                    full = rev.full_ref().ok_or(DomainError::RevNotFound)?;
+                    view_query::Rev::Ref(&full)
+                }
+            };
+            let commit_hash = view_query::resolve_rev(conn, repo_id, query).map_err(query_error)?;
+            Ok(ResolvedRev { rev, commit_hash })
         })
         .await
     }

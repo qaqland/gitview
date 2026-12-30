@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
 use crate::format::human_size;
+use crate::url::UrlRev;
 
 pub mod git;
 pub mod sqlite;
@@ -16,7 +17,7 @@ pub use view_query::{HistoryPage, RefCursor, RefKind, RefPage, RefRecord, Reposi
 
 #[derive(Clone, Debug)]
 pub struct ResolvedRev {
-    pub input: String,
+    pub rev: UrlRev,
     pub commit_hash: String,
 }
 
@@ -32,8 +33,8 @@ pub trait RepositoryPort: Send + Sync + 'static {
         &self,
         repo: &RepositoryRecord,
         preferred: Option<&str>,
-    ) -> Result<String, DomainError>;
-    async fn resolve_rev(&self, repo_id: i64, rev: &str) -> Result<ResolvedRev, DomainError>;
+    ) -> Result<UrlRev, DomainError>;
+    async fn resolve_rev(&self, repo_id: i64, rev: UrlRev) -> Result<ResolvedRev, DomainError>;
     /// Whether this exact full ref name exists; used to check the configuration.
     async fn has_ref(&self, repo_id: i64, full_name: &str) -> Result<bool, DomainError>;
     /// Newest first.

@@ -35,12 +35,14 @@ pub enum DomainError {
 #[derive(Clone, Debug)]
 pub(crate) struct InternalErrorCause(pub(crate) String);
 
+use crate::url::UrlRev;
+
 #[derive(Clone, Debug)]
 pub struct AppError {
     pub status: StatusCode,
     pub message: String,
     pub repo: Option<Box<crate::data::RepositoryRecord>>,
-    pub rev: Option<String>,
+    pub rev: Option<UrlRev>,
     pub path: Option<String>,
     rev_resolved: bool,
     /// Registered, but the first sync has not published yet.
@@ -122,20 +124,20 @@ impl AppError {
     }
 
     /// Record request context without assuming that the revision is valid.
-    pub fn with_path(mut self, rev: &str, path: &str) -> Self {
-        self.rev = Some(rev.to_string());
+    pub fn with_path(mut self, rev: &UrlRev, path: &str) -> Self {
+        self.rev = Some(rev.clone());
         self.path = Some(path.to_string());
         self
     }
 
     /// Record request context after successfully resolving the revision.
-    pub fn with_resolved_path(mut self, rev: &str, path: &str) -> Self {
+    pub fn with_resolved_path(mut self, rev: &UrlRev, path: &str) -> Self {
         self.rev_resolved = true;
         self.with_path(rev, path)
     }
 
-    pub fn resolved_rev(&self) -> Option<&str> {
-        self.rev_resolved.then_some(self.rev.as_deref()).flatten()
+    pub fn resolved_rev(&self) -> Option<&UrlRev> {
+        self.rev_resolved.then_some(self.rev.as_ref()).flatten()
     }
 
     pub fn with_repo(mut self, repo: crate::data::RepositoryRecord) -> Self {

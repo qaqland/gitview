@@ -17,7 +17,7 @@ use crate::data::{
 };
 use crate::error::AppError;
 use crate::linkify::{self, Budget, Fragment};
-use crate::url::path_route;
+use crate::url::{UrlRev, path_route};
 use crate::web::AppState;
 
 #[derive(Clone, Debug)]
@@ -81,7 +81,7 @@ pub async fn handler(
     let repo = require_repo(&state, &repo_name).await?;
     let rev = state
         .repo_port
-        .resolve_rev(repo.id, hash)
+        .resolve_rev(repo.id, UrlRev::parse_segment(hash))
         .await
         .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
 
@@ -242,8 +242,8 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
         files_changed: diff.files_changed,
         line_stats: diff.line_stats,
         files,
-        diff_href: path_route(repo, "commit", &format!("{}.diff", c.hash), ""),
-        patch_href: path_route(repo, "commit", &format!("{}.patch", c.hash), ""),
+        diff_href: path_route(repo, "commit", format!("{}.diff", c.hash), ""),
+        patch_href: path_route(repo, "commit", format!("{}.patch", c.hash), ""),
         files_truncated: diff
             .truncations
             .iter()

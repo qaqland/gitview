@@ -26,7 +26,6 @@ use super::{
 pub struct TreePage {
     pub repo: RepositoryRecord,
     pub rev: ResolvedRev,
-    pub rev_name: String,
     pub path: String,
     pub entries: Vec<TreeEntryView>,
     pub readme: Option<ReadmeView>,
@@ -72,7 +71,7 @@ pub async fn handler(
 ) -> Result<Response, AppError> {
     let repo = require_repo(&state, &repo_name).await?;
     let (rev, path) = split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
-    let repo_ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
+    let repo_ctx = repo_context_at_rev_for_repo(&state, repo, rev.clone())
         .await
         .map_err(|e| e.with_path(&rev, &path))?;
 
@@ -88,13 +87,14 @@ pub async fn handler(
     }
 
     let include_readme = !plain;
+    let rev_key = repo_ctx.rev.rev.to_string();
     let cache_key = if include_readme {
         state.cache.key(
             "tree",
             &[
                 &repo_ctx.repo.name,
                 &repo_ctx.rev.commit_hash,
-                &repo_ctx.rev.input,
+                &rev_key,
                 &path,
             ],
         )
@@ -127,7 +127,6 @@ pub async fn handler(
     let page = TreePage {
         repo: repo_ctx.repo.clone(),
         rev: repo_ctx.rev.clone(),
-        rev_name: repo_ctx.rev.input.clone(),
         path: path.clone(),
         entries: data.entries,
         readme: data.readme,
@@ -180,7 +179,7 @@ pub async fn handler(
 
 fn render_page(page: &TreePage, description: Option<&str>) -> Result<String, AppError> {
     let repo_name = &page.repo.name;
-    let rev = &page.rev_name;
+    let rev = &page.rev.rev;
     let path = &page.path;
     let layout = Layout::new(PageFrame::Path {
         repo: &page.repo,

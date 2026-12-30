@@ -63,7 +63,7 @@ pub async fn handler(
 ) -> Result<Response, AppError> {
     let repo = require_repo(&state, &repo_name).await?;
     let (rev, path) = split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
-    let ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
+    let ctx = repo_context_at_rev_for_repo(&state, repo, rev.clone())
         .await
         .map_err(|e| e.with_path(&rev, &path))?;
 
@@ -135,7 +135,7 @@ pub async fn preview_handler(
 ) -> Result<Response, AppError> {
     let repo = require_repo(&state, &repo_name).await?;
     let (rev, path) = split_tail(&tail, false).map_err(|error| error.with_repo(repo.clone()))?;
-    let ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
+    let ctx = repo_context_at_rev_for_repo(&state, repo, rev.clone())
         .await
         .map_err(|e| e.with_path(&rev, &path))?;
 
@@ -144,9 +144,10 @@ pub async fn preview_handler(
         return Ok(not_modified_response(&etag, false, false));
     }
 
+    let rev_key = ctx.rev.rev.to_string();
     let cache_key = state.cache.key(
         "preview",
-        &[&ctx.repo.name, &ctx.rev.commit_hash, &ctx.rev.input, &path],
+        &[&ctx.repo.name, &ctx.rev.commit_hash, &rev_key, &path],
     );
     let hit = state.cache.get::<CachedPreview>(cache_key.as_ref()).await;
     let (cached, from_cache) = if let Some(hit) = hit {
@@ -254,7 +255,7 @@ pub async fn raw_blob(
 ) -> Result<Response, AppError> {
     let repo = require_repo(&state, &repo_name).await?;
     let (rev, path) = split_tail(&tail, true).map_err(|error| error.with_repo(repo.clone()))?;
-    let ctx = repo_context_at_rev_for_repo(&state, repo, &rev)
+    let ctx = repo_context_at_rev_for_repo(&state, repo, rev.clone())
         .await
         .map_err(|e| e.with_path(&rev, &path))?;
 

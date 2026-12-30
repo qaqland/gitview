@@ -161,7 +161,7 @@ impl GitPort for GitRepository {
         let readme = match readme_source {
             Some((readme_path, Some(bytes))) => {
                 let path_for_render = readme_path.clone();
-                let rev_input = rev.input;
+                let rev_input = rev.rev.to_string();
                 let html = crate::runtime::spawn_cpu("render.markdown", move || {
                     render_preview(&bytes, &repo_name, &rev_input, &path_for_render)
                 })
@@ -302,7 +302,7 @@ impl GitPort for GitRepository {
             PreviewSource::NotPreviewable => Ok(PreviewLookup::NotPreviewable),
             PreviewSource::Bytes(bytes) => {
                 let size = bytes.len();
-                let rev_input = rev.input;
+                let rev_input = rev.rev.to_string();
                 let html = crate::runtime::spawn_cpu("render.markdown", move || {
                     render_preview(&bytes, &repo_name, &rev_input, &path)
                 })
