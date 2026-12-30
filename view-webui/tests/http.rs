@@ -238,13 +238,13 @@ async fn explicit_sha1_and_sha256_repos_render_and_cache_consistently() {
         let (status, headers, body) =
             get(&app, &format!("/{paths_repo}/-/commit/{tip}.diff")).await;
         assert_eq!(status, StatusCode::OK, "{paths_repo} diff");
-        assert_eq!(headers[header::CACHE_CONTROL], IMMUTABLE);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
         assert!(std::str::from_utf8(&body).unwrap().contains("+second"));
 
         let (status, headers, body) =
             get(&app, &format!("/{paths_repo}/-/commit/{tip}.patch")).await;
         assert_eq!(status, StatusCode::OK, "{paths_repo} patch");
-        assert_eq!(headers[header::CACHE_CONTROL], IMMUTABLE);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
         let patch = std::str::from_utf8(&body).unwrap();
         assert!(patch.starts_with(&format!("From {tip} ")));
         assert!(patch.contains("+second"));

@@ -17,7 +17,7 @@ use crate::markdown::{PREVIEW_LIMIT, is_preview_path};
 use crate::web::AppState;
 
 use super::{
-    Layout, PageFrame, PathView, apply_cache_headers, etag_matches, is_full_commit_hash, join_path,
+    Layout, PageFrame, PathView, apply_cache_headers, etag_matches, join_path,
     not_modified_response, parent_path, path_route, plain_text_response,
     repo_context_at_rev_for_repo, require_repo, split_tail, tsv_field, wants_plain_text, weak_etag,
 };
@@ -77,7 +77,6 @@ pub async fn handler(
         .map_err(|e| e.with_path(&rev, &path))?;
 
     let plain = wants_plain_text(&headers);
-    let immutable = plain && is_full_commit_hash(&repo_ctx.rev);
     let etag = weak_etag(
         if plain { "txt" } else { "html" },
         &repo_ctx.rev.commit_hash,
@@ -85,7 +84,7 @@ pub async fn handler(
         !plain,
     );
     if etag_matches(&headers, &etag) {
-        return Ok(not_modified_response(&etag, immutable, true));
+        return Ok(not_modified_response(&etag, false, true));
     }
 
     let include_readme = !plain;
@@ -175,7 +174,7 @@ pub async fn handler(
         );
     }
 
-    apply_cache_headers(&mut response, &etag, immutable, true);
+    apply_cache_headers(&mut response, &etag, false, true);
     Ok(response)
 }
 

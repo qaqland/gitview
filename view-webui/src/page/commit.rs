@@ -7,8 +7,8 @@ use axum::{
 };
 
 use super::{
-    Layout, PageFrame, apply_cache_headers, etag_matches, is_full_commit_hash,
-    not_modified_response, require_repo, weak_etag,
+    Layout, PageFrame, apply_cache_headers, etag_matches, not_modified_response, require_repo,
+    weak_etag,
 };
 use crate::config;
 use crate::data::{
@@ -85,10 +85,9 @@ pub async fn handler(
         .await
         .map_err(|e| AppError::from_domain(e, Some(repo.clone())))?;
 
-    let immutable = format != "html" && is_full_commit_hash(&rev);
     let etag = weak_etag(format, &rev.commit_hash, None, format == "html");
     if etag_matches(&headers, &etag) {
-        return Ok(not_modified_response(&etag, immutable, false));
+        return Ok(not_modified_response(&etag, false, false));
     }
 
     if format == "diff" || format == "patch" {
@@ -136,7 +135,7 @@ pub async fn handler(
             body,
         )
             .into_response();
-        apply_cache_headers(&mut response, &etag, immutable, false);
+        apply_cache_headers(&mut response, &etag, false, false);
         return Ok(response);
     }
 
@@ -158,7 +157,7 @@ pub async fn handler(
         state.cache.put(k, page.diff);
     }
     let mut response = Html(html).into_response();
-    apply_cache_headers(&mut response, &etag, immutable, false);
+    apply_cache_headers(&mut response, &etag, false, false);
     Ok(response)
 }
 

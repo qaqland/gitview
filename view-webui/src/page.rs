@@ -546,7 +546,7 @@ pub fn apply_cache_headers(
     if let Ok(value) = HeaderValue::from_str(etag) {
         headers.insert(header::ETAG, value);
     }
-    // HTML follows the configuration and templates, so only bytes fixed by a full hash are immutable.
+    // Generated pages and diffs may change across releases; only raw blob bytes at a full hash are immutable.
     let cache = if immutable {
         IMMUTABLE_CACHE
     } else {
