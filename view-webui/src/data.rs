@@ -104,14 +104,17 @@ pub trait GitPort: Send + Sync + 'static {
         hash: String,
     ) -> Result<CommitDiffView, DomainError>;
     /// Pure unified diff for a commit (`/{repo}/-/commit/{hash}.diff`).
-    async fn commit_diff_raw(&self, repo_path: String, hash: String)
-    -> Result<String, DomainError>;
+    async fn commit_diff_raw(
+        &self,
+        repo_path: String,
+        hash: String,
+    ) -> Result<Vec<u8>, DomainError>;
     /// Standard `git format-patch` / mbox output (`/{repo}/-/commit/{hash}.patch`).
     async fn commit_format_patch(
         &self,
         repo_path: String,
         hash: String,
-    ) -> Result<String, DomainError>;
+    ) -> Result<Vec<u8>, DomainError>;
     async fn read_commits(
         &self,
         repo_path: String,
@@ -280,6 +283,7 @@ impl FileDiffNotice {
 pub struct ChangedFile {
     pub path: String,
     pub old_path: Option<String>,
+    pub path_utf8: bool,
     pub status: String,
     pub line_stats: Option<LineStats>,
     pub is_submodule: bool,

@@ -98,10 +98,10 @@ pub async fn handler(
         };
         let key = state.cache.key(kind, &[&repo.name, &rev.commit_hash]);
         let hit = state.cache.get_bytes(key.as_ref()).await;
-        let body = if let Some(hit) = hit {
-            Body::from(hit)
+        let bytes = if let Some(hit) = hit {
+            hit
         } else {
-            let text = if format == "diff" {
+            let raw = if format == "diff" {
                 state
                     .git_port
                     .commit_diff_raw(repo.path.clone(), rev.commit_hash.clone())
@@ -113,26 +113,28 @@ pub async fn handler(
                     .await
             }
             .map_err(|e| AppError::from_domain(e, Some(repo)))?;
-            let bytes = Bytes::from(text);
+            let bytes = Bytes::from(raw);
             if let Some(k) = key {
                 state.cache.put_bytes(k, bytes.clone());
             }
-            Body::from(bytes)
+            bytes
+        };
+        let content_type = if std::str::from_utf8(&bytes).is_ok() {
+            "text/plain; charset=utf-8"
+        } else {
+            "text/plain"
         };
         let mut response = (
             [
-                (
-                    header::CONTENT_TYPE,
-                    "text/plain; charset=utf-8".to_string(),
-                ),
-                (header::CONTENT_DISPOSITION, "inline".to_string()),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (header::CONTENT_TYPE, content_type),
+                (header::CONTENT_DISPOSITION, "inline"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 (
                     header::CONTENT_SECURITY_POLICY,
-                    "default-src 'none'; sandbox".to_string(),
+                    "default-src 'none'; sandbox",
                 ),
             ],
-            body,
+            Body::from(bytes),
         )
             .into_response();
         apply_cache_headers(&mut response, &etag, false, false);
@@ -188,7 +190,7 @@ fn render_page(page: &CommitPage) -> Result<String, AppError> {
                 status: file.status.clone(),
                 line_stats: file.line_stats,
                 blob_href: view_rev
-                    .filter(|_| !file.is_submodule)
+                    .filter(|_| !file.is_submodule && file.path_utf8)
                     .map(|rev| path_route(repo, "blob", rev, view_path)),
                 view_label: if file.is_submodule {
                     "Submodule"

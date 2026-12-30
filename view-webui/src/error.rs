@@ -14,6 +14,8 @@ pub enum DomainError {
     PathNotFound,
     #[error("ambiguous commit hash")]
     AmbiguousHash,
+    #[error("patch exceeds export size limit")]
+    PayloadTooLarge,
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("git error: {0}")]
@@ -99,6 +101,7 @@ impl AppError {
             | DomainError::RevNotFound
             | DomainError::PathNotFound
             | DomainError::AmbiguousHash => StatusCode::NOT_FOUND,
+            DomainError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let (message, internal_error) = if status == StatusCode::INTERNAL_SERVER_ERROR {

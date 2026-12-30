@@ -1,9 +1,12 @@
-use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::Once;
 
 use async_trait::async_trait;
-use git2::{Delta, DiffFormat, DiffOptions, DiffStatsFormat, ObjectType, Oid, Patch, Repository};
+use git2::{
+    Delta, DiffFormat, DiffLineType, DiffOptions, DiffStatsFormat, ObjectType, Oid, Patch,
+    Repository,
+};
 
 use crate::data::{
     BlobContent, BlobLookup, ChangedFile, CommitDiffView, CommitInfo, DiffLineKind, DiffLineStats,
@@ -21,6 +24,7 @@ pub const DIFF_MAX_FILE_LINES: usize = 800;
 pub const DIFF_MAX_LINE_CHARS: usize = 5000;
 pub const DIFF_MAX_FILE_BYTES: usize = 1024 * 1024;
 pub const DIFF_MAX_STATS_BYTES: usize = 32 * 1024 * 1024;
+pub const DIFF_MAX_EXPORT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 struct DiffLimits {
@@ -356,16 +360,9 @@ impl GitPort for GitRepository {
         &self,
         repo_path: String,
         hash: String,
-    ) -> Result<String, DomainError> {
+    ) -> Result<Vec<u8>, DomainError> {
         run_cpu("git.commit_diff_raw", repo_path, move |repo| {
-            let commit = find_commit(repo, &hash)?;
-            let Some(mut diff) = full_diff_for_commit(repo, &commit)? else {
-                return Ok(String::new());
-            };
-            if diff.deltas().len() <= DIFF_MAX_FILES && has_add_and_delete(&diff) {
-                diff.find_similar(None)?;
-            }
-            patch_text(&diff)
+            build_commit_diff_raw(repo, &hash)
         })
         .await
     }
@@ -374,49 +371,9 @@ impl GitPort for GitRepository {
         &self,
         repo_path: String,
         hash: String,
-    ) -> Result<String, DomainError> {
+    ) -> Result<Vec<u8>, DomainError> {
         run_cpu("git.commit_format_patch", repo_path, move |repo| {
-            let commit = find_commit(repo, &hash)?;
-            let author = commit.author();
-            let author_name = author.name().unwrap_or("unknown");
-            let author_email = author.email().unwrap_or("");
-            let date = rfc2822_time(author.when());
-            let raw_message = commit.message().unwrap_or("");
-            let (subject, body) = match raw_message.split_once('\n') {
-                Some((s, rest)) => (
-                    s.trim_end_matches('\r'),
-                    rest.trim_start_matches(['\r', '\n']),
-                ),
-                None => (raw_message.trim_end_matches('\r'), ""),
-            };
-
-            let mut out = String::new();
-            let _ = writeln!(out, "From {} Mon Sep 17 00:00:00 2001", commit.id());
-            let _ = writeln!(out, "From: {author_name} <{author_email}>");
-            let _ = writeln!(out, "Date: {date}");
-            let _ = writeln!(out, "Subject: [PATCH] {subject}");
-            out.push('\n');
-            if !body.is_empty() {
-                out.push_str(body.trim_end());
-                out.push('\n');
-            }
-            out.push_str("---\n");
-
-            if let Some(mut diff) = full_diff_for_commit(repo, &commit)? {
-                if diff.deltas().len() <= DIFF_MAX_FILES && has_add_and_delete(&diff) {
-                    diff.find_similar(None)?;
-                }
-                let stats = diff.stats()?;
-                let stat_buf = stats.to_buf(DiffStatsFormat::FULL, 80)?;
-                if let Ok(stat_str) = stat_buf.as_str() {
-                    out.push_str(stat_str);
-                }
-                out.push('\n');
-                out.push_str(&patch_text(&diff)?);
-            }
-
-            let _ = writeln!(out, "-- \nGitView {}\n", crate::VERSION);
-            Ok(out)
+            build_commit_format_patch(repo, &hash)
         })
         .await
     }
@@ -574,7 +531,7 @@ fn build_commit_diff(
         repo,
         parent_tree.as_ref(),
         Some(&tree),
-        "",
+        b"",
         Some(limits.max_files),
         &mut changed_paths,
         &mut files_truncated,
@@ -621,19 +578,19 @@ fn build_commit_diff(
         let Some(delta) = diff.get_delta(idx) else {
             continue;
         };
-        let path = delta
-            .new_file()
-            .path()
-            .or_else(|| delta.old_file().path())
-            .and_then(Path::to_str)
-            .unwrap_or("")
-            .to_string();
-        let old_path = delta
-            .old_file()
-            .path()
-            .and_then(Path::to_str)
-            .filter(|old| *old != path)
-            .map(ToOwned::to_owned);
+        let new_bytes = delta.new_file().path_bytes();
+        let old_bytes = delta.old_file().path_bytes();
+        let path_bytes = new_bytes.or(old_bytes).unwrap_or_default();
+        let path = String::from_utf8_lossy(path_bytes).into_owned();
+        let old_path = old_bytes
+            .filter(|old| *old != path_bytes)
+            .map(|old| String::from_utf8_lossy(old).into_owned());
+        let target_bytes = if delta.status() == Delta::Deleted {
+            old_bytes.unwrap_or(path_bytes)
+        } else {
+            path_bytes
+        };
+        let path_utf8 = std::str::from_utf8(target_bytes).is_ok();
         let is_submodule = delta.new_file().mode() == git2::FileMode::Commit
             || delta.old_file().mode() == git2::FileMode::Commit;
         let status = delta_status(delta.status()).to_string();
@@ -726,6 +683,7 @@ fn build_commit_diff(
         files.push(ChangedFile {
             path,
             old_path,
+            path_utf8,
             status,
             line_stats,
             is_submodule,
@@ -937,15 +895,27 @@ fn truncate_diff_line(line: &str, max_chars: usize) -> (String, bool) {
     }
 }
 
+fn join_path_bytes(prefix: &[u8], name: &[u8]) -> Vec<u8> {
+    if prefix.is_empty() {
+        name.to_vec()
+    } else {
+        let mut path = Vec::with_capacity(prefix.len() + 1 + name.len());
+        path.extend_from_slice(prefix);
+        path.push(b'/');
+        path.extend_from_slice(name);
+        path
+    }
+}
+
 /// Walks two trees recursively while pruning identical subtrees by OID in O(1),
 /// avoiding libgit2's O(total files) tree-iterator auto-expansion on huge repos.
 fn collect_changed_paths(
     repo: &Repository,
     old_tree: Option<&git2::Tree<'_>>,
     new_tree: Option<&git2::Tree<'_>>,
-    prefix: &str,
+    prefix: &[u8],
     max_paths: Option<usize>,
-    out: &mut Vec<String>,
+    out: &mut Vec<Vec<u8>>,
     truncated: &mut bool,
 ) -> Result<(), DomainError> {
     if *truncated {
@@ -957,7 +927,7 @@ fn collect_changed_paths(
         return Ok(());
     }
 
-    let push_path = |path: String, out: &mut Vec<String>, truncated: &mut bool| -> bool {
+    let push_path = |path: Vec<u8>, out: &mut Vec<Vec<u8>>, truncated: &mut bool| -> bool {
         if max_paths.is_some_and(|max| out.len() >= max) {
             *truncated = true;
             return false;
@@ -972,14 +942,7 @@ fn collect_changed_paths(
                 return Ok(());
             }
             let name_bytes = new_entry.name_bytes();
-            let Ok(name) = new_entry.name() else {
-                continue;
-            };
-            let child_path = if prefix.is_empty() {
-                name.to_string()
-            } else {
-                format!("{prefix}/{name}")
-            };
+            let child_path = join_path_bytes(prefix, name_bytes);
             match old_tree.and_then(|t| t.get_name_bytes(name_bytes)) {
                 Some(old_entry) => {
                     if old_entry.id() == new_entry.id()
@@ -1070,14 +1033,7 @@ fn collect_changed_paths(
             {
                 continue;
             }
-            let Ok(name) = old_entry.name() else {
-                continue;
-            };
-            let child_path = if prefix.is_empty() {
-                name.to_string()
-            } else {
-                format!("{prefix}/{name}")
-            };
+            let child_path = join_path_bytes(prefix, name_bytes);
             if old_entry.kind() == Some(ObjectType::Tree) {
                 let old_sub = repo.find_tree(old_entry.id())?;
                 collect_changed_paths(
@@ -1102,13 +1058,13 @@ fn diff_for_paths<'repo>(
     repo: &'repo Repository,
     parent_tree: Option<&git2::Tree<'repo>>,
     tree: &git2::Tree<'repo>,
-    paths: Option<&[String]>,
+    paths: Option<&[Vec<u8>]>,
 ) -> Result<git2::Diff<'repo>, DomainError> {
     let mut opts = DiffOptions::new();
     if let Some(paths) = paths {
         opts.disable_pathspec_match(true);
         for path in paths {
-            opts.pathspec(path)?;
+            opts.pathspec(path.as_slice())?;
         }
     }
     let diff = repo.diff_tree_to_tree(parent_tree, Some(tree), Some(&mut opts))?;
@@ -1132,7 +1088,7 @@ fn full_diff_for_commit<'repo>(
         repo,
         parent_tree.as_ref(),
         Some(&tree),
-        "",
+        b"",
         Some(FAST_PATH_MAX_FILES),
         &mut paths,
         &mut overflow,
@@ -1140,11 +1096,14 @@ fn full_diff_for_commit<'repo>(
     if paths.is_empty() && !overflow {
         return Ok(None);
     }
-    let diff = if overflow {
+    let mut diff = if overflow {
         diff_for_paths(repo, parent_tree.as_ref(), &tree, None)?
     } else {
         diff_for_paths(repo, parent_tree.as_ref(), &tree, Some(&paths))?
     };
+    if diff.deltas().len() <= DIFF_MAX_FILES && has_add_and_delete(&diff) {
+        diff.find_similar(None)?;
+    }
     Ok(Some(diff))
 }
 
@@ -1164,17 +1123,113 @@ fn has_add_and_delete(diff: &git2::Diff<'_>) -> bool {
     false
 }
 
-fn patch_text(diff: &git2::Diff<'_>) -> Result<String, DomainError> {
-    let mut out = String::new();
-    diff.print(DiffFormat::Patch, |_delta, _hunk, line| {
-        match line.origin() {
-            ' ' | '+' | '-' | '=' | '>' | '<' => out.push(line.origin()),
-            _ => {}
+fn split_commit_message(raw: &[u8]) -> (Vec<u8>, &[u8]) {
+    let mut rest = raw;
+    let mut subject = Vec::new();
+    while !rest.is_empty() {
+        let (line, tail) = match rest.iter().position(|&b| b == b'\n') {
+            Some(idx) => (&rest[..idx], &rest[idx + 1..]),
+            None => (rest, &[][..]),
+        };
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            if !subject.is_empty() {
+                rest = tail;
+                break;
+            }
+            rest = tail;
+            continue;
         }
-        out.push_str(std::str::from_utf8(line.content()).unwrap_or(""));
-        true
-    })?;
+        if !subject.is_empty() {
+            subject.push(b' ');
+        }
+        subject.extend_from_slice(line);
+        rest = tail;
+    }
+    let start = rest
+        .iter()
+        .position(|b| !matches!(b, b'\r' | b'\n'))
+        .unwrap_or(rest.len());
+    (subject, rest[start..].trim_ascii_end())
+}
+
+fn build_commit_diff_raw(repo: &Repository, hash: &str) -> Result<Vec<u8>, DomainError> {
+    let commit = find_commit(repo, hash)?;
+    let Some(diff) = full_diff_for_commit(repo, &commit)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    write_patch_bytes(&diff, &mut out)?;
     Ok(out)
+}
+
+fn build_commit_format_patch(repo: &Repository, hash: &str) -> Result<Vec<u8>, DomainError> {
+    let commit = find_commit(repo, hash)?;
+    let author = commit.author();
+    let author_name = match author.name_bytes() {
+        b"" => b"unknown".as_slice(),
+        name => name,
+    };
+    let author_email = author.email_bytes();
+    let date = rfc2822_time(author.when());
+    let (subject, body) = split_commit_message(commit.message_bytes());
+
+    let mut out = Vec::new();
+    let _ = write!(out, "From {} Mon Sep 17 00:00:00 2001\nFrom: ", commit.id());
+    out.extend_from_slice(author_name);
+    out.extend_from_slice(b" <");
+    out.extend_from_slice(author_email);
+    out.extend_from_slice(b">\nDate: ");
+    out.extend_from_slice(date.as_bytes());
+    out.extend_from_slice(b"\nSubject: [PATCH] ");
+    out.extend_from_slice(&subject);
+    out.extend_from_slice(b"\n\n");
+    if !body.is_empty() {
+        out.extend_from_slice(body);
+        out.push(b'\n');
+    }
+    out.extend_from_slice(b"---\n");
+
+    if let Some(diff) = full_diff_for_commit(repo, &commit)? {
+        let stats = diff.stats()?;
+        let stat_buf =
+            stats.to_buf(DiffStatsFormat::FULL | DiffStatsFormat::INCLUDE_SUMMARY, 80)?;
+        out.extend_from_slice(&stat_buf);
+        out.push(b'\n');
+        write_patch_bytes(&diff, &mut out)?;
+    }
+
+    let _ = writeln!(out, "-- \nGitView {}\n", crate::VERSION);
+    Ok(out)
+}
+
+fn write_patch_bytes(diff: &git2::Diff<'_>, out: &mut Vec<u8>) -> Result<(), DomainError> {
+    let mut too_large = false;
+    let res = diff.print(DiffFormat::Patch, |_delta, _hunk, line| {
+        let prefix = match line.origin_value() {
+            DiffLineType::Context => Some(b' '),
+            DiffLineType::Addition => Some(b'+'),
+            DiffLineType::Deletion => Some(b'-'),
+            _ => None,
+        };
+        let add_len = usize::from(prefix.is_some()) + line.content().len();
+        if out.len().saturating_add(add_len) > DIFF_MAX_EXPORT_BYTES {
+            too_large = true;
+            return false;
+        }
+        if let Some(ch) = prefix {
+            out.push(ch);
+        }
+        out.extend_from_slice(line.content());
+        true
+    });
+    match res {
+        Ok(()) => Ok(()),
+        Err(err) if too_large && err.code() == git2::ErrorCode::User => {
+            Err(DomainError::PayloadTooLarge)
+        }
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn delta_status(status: Delta) -> &'static str {
@@ -1197,6 +1252,7 @@ fn delta_status(status: Delta) -> &'static str {
 mod tests {
     use super::*;
     use git2::Signature;
+    use std::fmt::Write as _;
     use tempfile::TempDir;
 
     fn make_commit(
